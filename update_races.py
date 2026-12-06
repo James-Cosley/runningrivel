@@ -2,6 +2,9 @@ import streamlit as st
 import sqlite3
 import hashlib
 import random
+import re
+import urllib.parse
+import requests
 from datetime import datetime, timedelta
 import pandas as pd
 
@@ -10,25 +13,21 @@ st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wid
 # --- HIGH-CONTRAST DARK BLUE & BLACK THEME ---
 st.markdown("""
 <style>
-    /* Main app background and default bright white text */
     .stApp {
         background: linear-gradient(135deg, #040609 0%, #0a142e 100%);
         color: #ffffff !important;
         font-size: 1.05rem;
     }
 
-    /* Force all paragraph, label, span, and markdown text to bright white/light gray */
     p, label, span, div, li, .stMarkdown, [data-testid="stCaptionContainer"] {
         color: #f1f5f9 !important;
     }
 
-    /* Headings in bright, readable sky blue */
     h1, h2, h3, h4 {
         color: #7dd3fc !important;
         font-weight: 700 !important;
     }
 
-    /* Sidebar background & text */
     [data-testid="stSidebar"] {
         background-color: #060b19 !important;
         border-right: 1px solid #2563eb;
@@ -37,7 +36,6 @@ st.markdown("""
         color: #f8fafc !important;
     }
 
-    /* Current Tier black box in sidebar */
     .tier-box {
         background-color: #000000 !important;
         border: 1px solid #3b82f6 !important;
@@ -50,7 +48,6 @@ st.markdown("""
         color: #7dd3fc !important;
     }
 
-    /* Input boxes (text, number, date, dropdowns) */
     input, select, textarea, [data-baseweb="select"] > div {
         background-color: #0f172a !important;
         color: #ffffff !important;
@@ -58,7 +55,6 @@ st.markdown("""
         font-size: 1rem !important;
     }
 
-    /* Tabs */
     button[data-baseweb="tab"] p {
         color: #cbd5e1 !important;
         font-size: 1.05rem !important;
@@ -68,7 +64,6 @@ st.markdown("""
         color: #38bdf8 !important;
     }
 
-    /* Metrics (sidebar & head-to-head) */
     [data-testid="stMetricValue"] {
         color: #ffffff !important;
         font-size: 1.8rem !important;
@@ -79,7 +74,6 @@ st.markdown("""
         font-size: 1rem !important;
     }
 
-    /* Buttons */
     .stButton > button, [data-testid="stFormSubmitButton"] > button {
         background-color: #2563eb !important;
         color: #ffffff !important;
@@ -91,7 +85,6 @@ st.markdown("""
         background-color: #1d4ed8 !important;
     }
 
-    /* Cards & Expanders */
     .card {
         background-color: #11224d;
         border: 1px solid #3b82f6;
@@ -125,7 +118,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users (
             username TEXT PRIMARY KEY,
             password_hash TEXT,
-            avg_pace REAL DEFAULT 7.5
+            full_name TEXT
         )
     """)
     c.execute("""
@@ -139,6 +132,10 @@ def init_db():
             week_id TEXT
         )
     """)
+    # Ensure full_name column exists if upgrading from older DB
+    cols = [row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()]
+    if "full_name" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN full_name TEXT")
     conn.commit()
     conn.close()
 
@@ -160,6 +157,89 @@ def time_until_weekly_reset():
     days = diff.days
     hours = diff.seconds // 3600
     return f"{days}d {hours}h"
+
+# --- AI ATHLETIC.NET RACE SEARCH ---
+EVENT_MILES_MAP = {
+    "800m": 0.497, "800": 0.497,
+    "1500m": 0.932, "1500": 0.932,
+    "1600m": 0.994, "1600": 0.994, "1 mile": 1.0, "mile": 1.0,
+    "3000m": 1.864, "3000": 1.864,
+    "3200m": 1.988, "3200": 1.988, "2 mile": 2.0,
+    "5000m": 3.107, "5000": 3.107, "5k": 3.107,
+    "8k": 4.971, "10000m": 6.214, "10k": 6.214,
+    "half marathon": 13.109, "marathon": 26.219
+}
+
+def parse_time_to_minutes(time_str):
+    # Matches MM:SS.ss or HH:MM:SS
+    parts = time_str.strip().split(":")
+    try:
+        if len(parts) == 2:
+            return round(int(parts[0]) + float(parts[1]) / 60.0, 2)
+        elif len(parts) == 3:
+            return round(int(parts[0]) * 60 + int(parts[1]) + float(parts[2]) / 60.0, 2)
+    except ValueError:
+        return None
+    return None
+
+def search_athletic_net_race(athlete_name, chosen_race):
+    """
+    Searches public Athletic.net indexed pages for the athlete's name and chosen race,
+    extracting distance and finish time if found.
+    """
+    query = f'site:athletic.net "{athlete_name}" "{chosen_race}"'
+    search_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    athletic_direct_link = f"https://www.athletic.net/Search.aspx?q={urllib.parse.quote(athlete_name)}"
+
+    try:
+        resp = requests.get(search_url, headers=headers, timeout=8)
+        text = resp.text
+        # Strip HTML tags to inspect search snippets
+        clean_text = re.sub(r"<[^>]+>", " ", text)
+        clean_text = re.sub(r"\s+", " ", clean_text)
+
+        # Look for race times like 16:42.10 or 4:35.2 or 1:12:30 near the athlete/race text
+        time_matches = re.findall(r"\b(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,2})?)\b", clean_text)
+        detected_miles = 3.107  # Default 5K if event label isn't explicit
+        detected_event = "5K"
+
+        lower_combo = (chosen_race + " " + clean_text[:2000]).lower()
+        for ev_key, miles_val in EVENT_MILES_MAP.items():
+            if ev_key in lower_combo:
+                detected_miles = miles_val
+                detected_event = ev_key.upper()
+                break
+
+        valid_minutes = None
+        raw_time = None
+        for tm in time_matches:
+            mins = parse_time_to_minutes(tm)
+            if mins and 1.5 <= mins <= 300.0:
+                valid_minutes = mins
+                raw_time = tm
+                break
+
+        if valid_minutes:
+            return {
+                "found": True,
+                "athlete": athlete_name,
+                "race": chosen_race,
+                "event": detected_event,
+                "miles": detected_miles,
+                "minutes": valid_minutes,
+                "raw_time": raw_time,
+                "search_link": athletic_direct_link
+            }
+    except Exception:
+        pass
+
+    return {
+        "found": False,
+        "athlete": athlete_name,
+        "race": chosen_race,
+        "search_link": athletic_direct_link
+    }
 
 # --- 10 LEAGUES & COMPETITIONS DATA ---
 LEAGUES = [
@@ -191,18 +271,19 @@ def format_seconds(total_sec):
 def generate_30_person_leaderboard(username, user_weekly_miles, user_avg_pace):
     week_id = get_current_week_id()
     rng = random.Random(f"{username}_{week_id}")
-    
+    ref_pace = user_avg_pace if user_avg_pace is not None else 7.0
+
     entries = [{
         "Runner": f"{username} (You)",
         "Weekly Miles": round(user_weekly_miles, 2),
-        "Avg Pace (min/mi)": round(user_avg_pace, 2),
-        "5K Est. Time": format_seconds(int(user_avg_pace * 3.10686 * 60)),
+        "Avg Pace (min/mi)": round(user_avg_pace, 2) if user_avg_pace is not None else None,
+        "5K Est. Time": format_seconds(int(user_avg_pace * 3.10686 * 60)) if user_avg_pace is not None else "Log/Sync Run",
         "is_user": True
     }]
 
     for i in range(29):
         r_name = f"{FIRST_NAMES[i]} {LAST_NAMES[i].capitalize()}"
-        peer_pace = max(4.5, user_avg_pace + rng.uniform(-0.45, 0.45))
+        peer_pace = max(4.5, ref_pace + rng.uniform(-0.40, 0.40))
         day_of_week = datetime.utcnow().weekday() + 1
         peer_miles = round(rng.uniform(1.5, 6.5) * day_of_week, 2)
         entries.append({
@@ -214,7 +295,7 @@ def generate_30_person_leaderboard(username, user_weekly_miles, user_avg_pace):
         })
 
     df = pd.DataFrame(entries)
-    df = df.sort_values(by=["Weekly Miles", "Avg Pace (min/mi)"], ascending=[False, True]).reset_index(drop=True)
+    df = df.sort_values(by=["Weekly Miles", "Avg Pace (min/mi)"], ascending=[False, True], na_position="last").reset_index(drop=True)
     df.index += 1
     df.index.name = "Rank"
     return df
@@ -224,11 +305,13 @@ if "logged_in_user" not in st.session_state:
     st.session_state.logged_in_user = None
 if "selected_rival" not in st.session_state:
     st.session_state.selected_rival = None
+if "athletic_result" not in st.session_state:
+    st.session_state.athletic_result = None
 
 # --- AUTHENTICATION VIEW ---
 if not st.session_state.logged_in_user:
     st.title("🏃 RUNNINGRIVALS.NET")
-    st.caption("Sign in to log miles, climb the 10 leagues, and battle matched rivals.")
+    st.caption("Sign in to sync Athletic.net races, log miles, climb the 10 leagues, and battle matched rivals.")
     
     tab_login, tab_signup = st.tabs(["Sign In", "Create Account"])
     
@@ -251,8 +334,8 @@ if not st.session_state.logged_in_user:
     with tab_signup:
         with st.form("signup_form"):
             new_u = st.text_input("Choose Username")
+            full_n = st.text_input("Your Full Name (for Athletic.net race search)")
             new_p = st.text_input("Choose Password", type="password")
-            start_pace = st.number_input("Your Typical Mile Pace (minutes per mile, e.g., 7.5 = 7:30/mi)", min_value=4.0, max_value=18.0, value=7.5, step=0.1)
             if st.form_submit_button("Create Account"):
                 if not new_u.strip() or not new_p:
                     st.warning("Please enter both a username and password.")
@@ -260,8 +343,8 @@ if not st.session_state.logged_in_user:
                     try:
                         conn = sqlite3.connect(DB_FILE)
                         c = conn.cursor()
-                        c.execute("INSERT INTO users (username, password_hash, avg_pace) VALUES (?, ?, ?)",
-                                  (new_u.strip(), hash_pw(new_p), start_pace))
+                        c.execute("INSERT INTO users (username, password_hash, full_name) VALUES (?, ?, ?)",
+                                  (new_u.strip(), hash_pw(new_p), full_n.strip() or new_u.strip()))
                         conn.commit()
                         conn.close()
                         st.session_state.logged_in_user = new_u.strip()
@@ -276,17 +359,17 @@ current_week = get_current_week_id()
 
 conn = sqlite3.connect(DB_FILE)
 runs_df = pd.read_sql_query("SELECT * FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC", conn, params=(user,))
-user_row = conn.execute("SELECT avg_pace FROM users WHERE username = ?", (user,)).fetchone()
+user_row = conn.execute("SELECT full_name FROM users WHERE username = ?", (user,)).fetchone()
 conn.close()
 
-base_pace = user_row[0] if user_row else 7.5
+saved_full_name = user_row[0] if (user_row and user_row[0]) else user
 total_miles = runs_df["miles"].sum() if not runs_df.empty else 0.0
 weekly_miles = runs_df[runs_df["week_id"] == current_week]["miles"].sum() if not runs_df.empty else 0.0
 
 if not runs_df.empty and runs_df["miles"].sum() > 0:
     avg_pace = runs_df["minutes"].sum() / runs_df["miles"].sum()
 else:
-    avg_pace = base_pace
+    avg_pace = None
 
 current_league = LEAGUES[0]
 for lg in LEAGUES:
@@ -295,10 +378,10 @@ for lg in LEAGUES:
 
 # --- SIDEBAR ---
 with st.sidebar:
-    st.header(f"Runner: {user}")
+    st.header(f"Runner: {saved_full_name}")
     st.metric("Total Career Miles", f"{total_miles:.1f} mi")
     st.metric("This Week's Miles", f"{weekly_miles:.1f} mi")
-    st.metric("Average Pace", f"{avg_pace:.2f} min/mi")
+    st.metric("Average Pace", f"{avg_pace:.2f} min/mi" if avg_pace is not None else "No Runs Yet")
     st.markdown(f"""
     <div class="tier-box">
         <strong>Current Tier:</strong><br>
@@ -308,26 +391,61 @@ with st.sidebar:
     if st.button("Sign Out"):
         st.session_state.logged_in_user = None
         st.session_state.selected_rival = None
+        st.session_state.athletic_result = None
         st.rerun()
 
 # --- MAIN APP TABS ---
 st.title("🏃 RUNNINGRIVALS.NET")
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📝 Log Run & History",
+    "🔍 Athletic.net AI Sync & Log",
     "🏆 Weekly Leaderboard (Top 30)",
     "⚔️ AI Rival Matchup",
     "🏟️ 10 Leagues & Competitions"
 ])
 
-# === TAB 1: LOG RUNS & PRIOR RUNS ===
+# === TAB 1: ATHLETIC.NET AI SEARCH + LOG RUNS ===
 with tab1:
-    st.subheader("Log a Completed Run")
+    st.subheader("🤖 AI Athletic.net Race Search")
+    st.caption("Enter your name and the race you want to pull from Athletic.net.")
+
+    with st.form("athletic_search_form"):
+        sc1, sc2 = st.columns(2)
+        search_name = sc1.text_input("Athlete Full Name", value=saved_full_name)
+        chosen_race = sc2.text_input("Race / Meet Name You Choose", placeholder="e.g., Mt. SAC Invitational or CIF Finals 1600m")
+        if st.form_submit_button("🔎 Search Athletic.net for My Race"):
+            if not search_name.strip() or not chosen_race.strip():
+                st.warning("Enter both your name and the race name.")
+            else:
+                with st.spinner(f"Searching Athletic.net for {search_name} in {chosen_race}..."):
+                    st.session_state.athletic_result = search_athletic_net_race(search_name.strip(), chosen_race.strip())
+
+    res = st.session_state.athletic_result
+    if res:
+        if res["found"]:
+            st.success(f"Found on Athletic.net: **{res['athlete']}** — **{res['race']}** ({res['event']}) | Official Time: **{res['raw_time']}**")
+            if st.button("➕ Import This Race Into My Runs"):
+                today_str = datetime.today().strftime("%Y-%m-%d")
+                wk = get_current_week_id()
+                conn = sqlite3.connect(DB_FILE)
+                conn.execute(
+                    "INSERT INTO runs (username, run_date, miles, minutes, race_name, week_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    (user, today_str, res["miles"], res["minutes"], f"{res['race']} ({res['event']})", wk)
+                )
+                conn.commit()
+                conn.close()
+                st.session_state.athletic_result = None
+                st.rerun()
+        else:
+            st.warning(f"Could not auto-extract a public result snippet for **{res['athlete']}** in **{res['race']}**. [Open your Athletic.net search directly]({res['search_link']}) and enter the time below:")
+
+    st.divider()
+    st.subheader("Log a Run or Race Manually")
     with st.form("log_run_form", clear_on_submit=True):
         c1, c2, c3, c4 = st.columns(4)
         r_date = c1.date_input("Date", value=datetime.today())
         r_miles = c2.number_input("Miles Run", min_value=0.1, max_value=100.0, value=3.1, step=0.1)
-        r_mins = c3.number_input("Total Time (Minutes)", min_value=1.0, max_value=1000.0, value=24.0, step=0.5)
-        r_race = c4.text_input("Competition / Label", value="Training Run")
+        r_mins = c3.number_input("Total Time (Minutes)", min_value=0.5, max_value=1000.0, value=20.0, step=0.1)
+        r_race = c4.text_input("Competition / Race Name", value=res["race"] if res else "Training Run")
         
         if st.form_submit_button("Save Run"):
             wk = f"{r_date.isocalendar()[0]}-W{r_date.isocalendar()[1]:02d}"
@@ -341,9 +459,9 @@ with tab1:
             st.success(f"Logged {r_miles} miles in {r_mins} mins!")
             st.rerun()
 
-    st.subheader("Your Prior Runs")
+    st.subheader("Your Prior Runs & Races")
     if runs_df.empty:
-        st.info("No runs logged yet. Log your first run above to start climbing the leaderboard!")
+        st.info("No runs logged yet. Search Athletic.net above or log a run to set your pace!")
     else:
         display_runs = runs_df[["run_date", "race_name", "miles", "minutes"]].copy()
         display_runs["Pace (min/mi)"] = (display_runs["minutes"] / display_runs["miles"]).round(2)
@@ -355,11 +473,14 @@ with tab2:
     col_a, col_b = st.columns([3, 1])
     with col_a:
         st.subheader(f"Weekly Skill-Matched Leaderboard ({current_week})")
-        st.caption(f"Matched with 29 runners near your **{avg_pace:.2f} min/mi** pace.")
+        if avg_pace is not None:
+            st.caption(f"Matched with 29 runners near your **{avg_pace:.2f} min/mi** pace.")
+        else:
+            st.caption("Sync an Athletic.net race or log a run to match with runners at your exact pace.")
     with col_b:
         st.warning(f"⏳ Resets in: **{time_until_weekly_reset()}**")
 
-    lb_df = generate_30_person_leaderboard(user, weekly_miles, avg_pace)
+    lb_df = generate_30_person_leaderboard(saved_full_name, weekly_miles, avg_pace)
     st.dataframe(
         lb_df[["Runner", "Weekly Miles", "Avg Pace (min/mi)", "5K Est. Time"]],
         use_container_width=True
@@ -368,8 +489,9 @@ with tab2:
 # === TAB 3: RIVAL SELECTOR & COMPARISON ===
 with tab3:
     st.subheader("Next Race Rival Selector & Head-to-Head")
-    lb_df = generate_30_person_leaderboard(user, weekly_miles, avg_pace)
+    lb_df = generate_30_person_leaderboard(saved_full_name, weekly_miles, avg_pace)
     peers_only = lb_df[lb_df["is_user"] == False].reset_index(drop=True)
+    compare_pace = avg_pace if avg_pace is not None else 7.0
 
     c_pick, c_ai = st.columns(2)
     with c_pick:
@@ -380,7 +502,7 @@ with tab3:
     with c_ai:
         st.write("Let AI pick your closest statistical rival for your next race:")
         if st.button("🤖 AI Pick Best Rival"):
-            peers_only["diff_score"] = (peers_only["Avg Pace (min/mi)"] - avg_pace).abs() * 10 + (peers_only["Weekly Miles"] - weekly_miles).abs()
+            peers_only["diff_score"] = (peers_only["Avg Pace (min/mi)"] - compare_pace).abs() * 10 + (peers_only["Weekly Miles"] - weekly_miles).abs()
             best_match = peers_only.sort_values("diff_score").iloc[0]["Runner"]
             st.session_state.selected_rival = best_match
 
@@ -389,33 +511,38 @@ with tab3:
 
     st.markdown(f"""
     <div class="rival-card">
-        <h3>⚔️ Head-to-Head: {user} vs. {rival_row['Runner']}</h3>
+        <h3>⚔️ Head-to-Head: {saved_full_name} vs. {rival_row['Runner']}</h3>
     </div>
     """, unsafe_allow_html=True)
 
     m1, m2, m3 = st.columns(3)
-    pace_diff = round(avg_pace - rival_row["Avg Pace (min/mi)"], 2)
-    miles_diff = round(weekly_miles - rival_row["Weekly Miles"], 2)
-    user_5k_sec = int(avg_pace * 3.10686 * 60)
-    rival_5k_sec = int(rival_row["Avg Pace (min/mi)"] * 3.10686 * 60)
-    time_diff_sec = user_5k_sec - rival_5k_sec
+    if avg_pace is not None:
+        pace_diff = round(avg_pace - rival_row["Avg Pace (min/mi)"], 2)
+        user_5k_sec = int(avg_pace * 3.10686 * 60)
+        rival_5k_sec = int(rival_row["Avg Pace (min/mi)"] * 3.10686 * 60)
+        time_diff_sec = user_5k_sec - rival_5k_sec
 
-    m1.metric(
-        "Average Pace (min/mi)",
-        f"{avg_pace:.2f} vs {rival_row['Avg Pace (min/mi)']:.2f}",
-        delta=f"{-pace_diff:+.2f} min/mi faster" if pace_diff < 0 else f"{pace_diff:+.2f} min/mi slower",
-        delta_color="normal" if pace_diff <= 0 else "inverse"
-    )
+        m1.metric(
+            "Average Pace (min/mi)",
+            f"{avg_pace:.2f} vs {rival_row['Avg Pace (min/mi)']:.2f}",
+            delta=f"{-pace_diff:+.2f} min/mi faster" if pace_diff < 0 else f"{pace_diff:+.2f} min/mi slower",
+            delta_color="normal" if pace_diff <= 0 else "inverse"
+        )
+        m3.metric(
+            "Projected 5K Race Time",
+            f"{format_seconds(user_5k_sec)} vs {rival_row['5K Est. Time']}",
+            delta=f"{abs(time_diff_sec)}s {'ahead' if time_diff_sec <= 0 else 'behind'}",
+            delta_color="normal" if time_diff_sec <= 0 else "inverse"
+        )
+    else:
+        m1.metric("Average Pace (min/mi)", f"-- vs {rival_row['Avg Pace (min/mi)']:.2f}", delta="Sync a race first")
+        m3.metric("Projected 5K Race Time", f"-- vs {rival_row['5K Est. Time']}", delta="Sync a race first")
+
+    miles_diff = round(weekly_miles - rival_row["Weekly Miles"], 2)
     m2.metric(
         "Weekly Volume (Miles)",
         f"{weekly_miles:.1f} vs {rival_row['Weekly Miles']:.1f}",
         delta=f"{miles_diff:+.1f} mi"
-    )
-    m3.metric(
-        "Projected 5K Race Time",
-        f"{format_seconds(user_5k_sec)} vs {rival_row['5K Est. Time']}",
-        delta=f"{abs(time_diff_sec)}s {'ahead' if time_diff_sec <= 0 else 'behind'}",
-        delta_color="normal" if time_diff_sec <= 0 else "inverse"
     )
 
 # === TAB 4: 10 LEAGUES & COMPETITIONS ===
