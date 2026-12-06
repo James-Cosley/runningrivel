@@ -10,18 +10,34 @@ import pandas as pd
 
 st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wide")
 
-# --- BLACK & DARK-BLUE BOXES WITH BRIGHT WHITE TEXT ---
+# --- ONLY TEXT IS WHITE: EVERYTHING ELSE IS BLACK / DARK BLUE ---
 st.markdown("""
 <style>
-    /* Main app & header background */
-    .stApp, [data-testid="stHeader"], [data-testid="stAppViewContainer"], .main {
+    /* Global Dark Scrollbars */
+    ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+        background: #000000 !important;
+    }
+    ::-webkit-scrollbar-track {
+        background: #000000 !important;
+    }
+    ::-webkit-scrollbar-thumb {
+        background: #1d4ed8 !important;
+        border-radius: 5px;
+    }
+
+    /* Main app, header, toolbar, and containers */
+    .stApp, [data-testid="stHeader"], [data-testid="stToolbar"],
+    [data-testid="stAppViewContainer"], .main, section {
         background: linear-gradient(135deg, #000000 0%, #050d21 100%) !important;
+        background-color: #000000 !important;
         color: #ffffff !important;
         font-size: 1.05rem;
     }
 
     /* Force ALL text elements to bright white */
-    p, label, span, div, li, h1, h2, h3, h4, small, strong, em,
+    p, label, span, div, li, h1, h2, h3, h4, small, strong, em, a,
     .stMarkdown, [data-testid="stCaptionContainer"], [data-testid="stText"] {
         color: #ffffff !important;
     }
@@ -46,11 +62,14 @@ st.markdown("""
         color: #ffffff !important;
     }
 
-    /* ALL input boxes, number inputs, date inputs, and dropdowns */
+    /* ALL inputs, number inputs, date inputs, and select boxes */
     input, select, textarea,
     [data-baseweb="input"], [data-baseweb="input"] > div,
     [data-baseweb="base-input"], [data-baseweb="base-input"] > div,
     [data-baseweb="select"], [data-baseweb="select"] > div,
+    [data-baseweb="select"] div,
+    [data-testid="stSelectbox"] > div,
+    [data-testid="stSelectbox"] div,
     [data-testid="stNumberInput"] div,
     [data-testid="stTextInput"] div,
     [data-testid="stDateInput"] div {
@@ -59,20 +78,31 @@ st.markdown("""
         border-color: #2563eb !important;
     }
 
-    /* Dropdown popup list & Calendar popup (fixes invisible calendar numbers) */
-    [data-baseweb="popover"], [data-baseweb="popover"] div,
-    [data-baseweb="menu"], [data-baseweb="menu"] li,
+    /* Rival dropdown menu portal, listbox, options, and calendar popup */
+    [data-baseweb="popover"], [data-baseweb="popover"] > div,
+    [data-baseweb="menu"], [data-baseweb="menu"] > div,
+    [data-baseweb="menu"] ul, [data-baseweb="menu"] li,
     [data-baseweb="calendar"], [data-baseweb="calendar"] div,
     [data-baseweb="calendar"] button, [data-baseweb="calendar"] select,
-    [role="grid"], [role="gridcell"], [role="columnheader"],
-    ul[role="listbox"], ul[role="listbox"] li {
-        background-color: #060f24 !important;
+    [role="listbox"], [role="listbox"] div, [role="listbox"] li,
+    [role="option"], [role="grid"], [role="gridcell"], [role="columnheader"] {
+        background-color: #050c1d !important;
         color: #ffffff !important;
     }
-    [data-baseweb="calendar"] [aria-selected="true"],
+
+    /* Highlight hovered/selected dropdown option or calendar date in dark blue */
+    [role="option"]:hover,
+    [role="option"][aria-selected="true"],
     ul[role="listbox"] li:hover,
+    [data-baseweb="calendar"] [aria-selected="true"],
     [data-baseweb="calendar"] button:hover {
         background-color: #1d4ed8 !important;
+        color: #ffffff !important;
+    }
+
+    /* SVG icons (dropdown arrows, calendar icons, eye icon on password) */
+    svg {
+        fill: #ffffff !important;
         color: #ffffff !important;
     }
 
@@ -111,7 +141,7 @@ st.markdown("""
         font-weight: 700 !important;
     }
     [data-testid="stMetricLabel"] p {
-        color: #93c5fd !important;
+        color: #ffffff !important;
         font-size: 0.95rem !important;
     }
 
@@ -125,7 +155,7 @@ st.markdown("""
     }
     .stButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {
         background: linear-gradient(135deg, #0a193d 0%, #1d4ed8 100%) !important;
-        border-color: #93c5fd !important;
+        border-color: #60a5fa !important;
     }
 
     /* Custom Cards */
@@ -138,14 +168,17 @@ st.markdown("""
         color: #ffffff !important;
     }
 
-    /* Forms, Expanders, and Info/Warning/Success Alert Boxes */
+    /* Forms, Expanders, Dataframes, and Alert Boxes */
     [data-testid="stForm"],
     [data-testid="stExpander"],
     [data-testid="stExpander"] > details,
     [data-testid="stExpander"] summary,
     [data-testid="stAlert"],
-    [data-testid="stAlert"] > div {
+    [data-testid="stAlert"] > div,
+    [data-testid="stDataFrame"],
+    [data-testid="stDataFrame"] > div {
         background: linear-gradient(135deg, #030712 0%, #091738 100%) !important;
+        background-color: #050c1d !important;
         border: 1px solid #2563eb !important;
         border-radius: 8px !important;
         color: #ffffff !important;
