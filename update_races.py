@@ -51,13 +51,13 @@ st.markdown("""
         border-right: 1px solid #1d4ed8 !important;
     }
 
-    /* Current Tier box in sidebar */
+    /* Status & Streak boxes in sidebar */
     .tier-box {
         background: linear-gradient(135deg, #000000 0%, #0a193d 100%) !important;
         border: 1px solid #3b82f6 !important;
         border-radius: 8px;
         padding: 1rem;
-        margin: 0.75rem 0 1rem 0;
+        margin: 0.6rem 0;
         color: #ffffff !important;
     }
 
@@ -77,7 +77,7 @@ st.markdown("""
         border-color: #2563eb !important;
     }
 
-    /* Rival dropdown menu portal, listbox, options, and calendar popup */
+    /* Dropdown menu portal, listbox, options, and calendar popup */
     [data-baseweb="popover"], [data-baseweb="popover"] > div,
     [data-baseweb="menu"], [data-baseweb="menu"] > div,
     [data-baseweb="menu"] ul, [data-baseweb="menu"] li,
@@ -193,8 +193,11 @@ def init_db():
             username TEXT PRIMARY KEY,
             password_hash TEXT,
             full_name TEXT,
-            strava_athlete_id TEXT,
-            strava_access_token TEXT
+            gems INTEGER DEFAULT 0,
+            streak_freezes INTEGER DEFAULT 0,
+            frozen_dates TEXT DEFAULT '',
+            shirt_claimed INTEGER DEFAULT 0,
+            shirt_details TEXT DEFAULT ''
         )
     """)
     c.execute("""
@@ -207,26 +210,51 @@ def init_db():
             run_type TEXT,
             race_name TEXT,
             source TEXT,
-            strava_activity_id TEXT UNIQUE,
             week_id TEXT
         )
     """)
-    # Safely migrate columns if upgrading from an earlier schema
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS challenge_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT,
+            challenge_date TEXT,
+            status TEXT,
+            gems_earned INTEGER
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS athletic_2026_races (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            athlete_name TEXT,
+            meet_name TEXT,
+            event_name TEXT,
+            finish_time TEXT,
+            minutes REAL,
+            miles REAL,
+            race_year INTEGER DEFAULT 2026,
+            UNIQUE(athlete_name, meet_name, event_name, finish_time)
+        )
+    """)
+
+    # Safely migrate older columns if needed
     u_cols = [row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()]
-    if "full_name" not in u_cols:
-        c.execute("ALTER TABLE users ADD COLUMN full_name TEXT")
-    if "strava_athlete_id" not in u_cols:
-        c.execute("ALTER TABLE users ADD COLUMN strava_athlete_id TEXT")
-    if "strava_access_token" not in u_cols:
-        c.execute("ALTER TABLE users ADD COLUMN strava_access_token TEXT")
+    migrations = [
+        ("full_name", "TEXT"),
+        ("gems", "INTEGER DEFAULT 0"),
+        ("streak_freezes", "INTEGER DEFAULT 0"),
+        ("frozen_dates", "TEXT DEFAULT ''"),
+        ("shirt_claimed", "INTEGER DEFAULT 0"),
+        ("shirt_details", "TEXT DEFAULT ''")
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in u_cols:
+            c.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
 
     r_cols = [row[1] for row in c.execute("PRAGMA table_info(runs)").fetchall()]
     if "run_type" not in r_cols:
         c.execute("ALTER TABLE runs ADD COLUMN run_type TEXT DEFAULT 'Training Run'")
     if "source" not in r_cols:
         c.execute("ALTER TABLE runs ADD COLUMN source TEXT DEFAULT 'Manual'")
-    if "strava_activity_id" not in r_cols:
-        c.execute("ALTER TABLE runs ADD COLUMN strava_activity_id TEXT")
 
     conn.commit()
     conn.close()
@@ -236,101 +264,93 @@ init_db()
 def hash_pw(password):
     return hashlib.sha256(password.encode()).hexdigest()
 
-def get_current_week_id():
-    now = datetime.utcnow()
-    year, week, _ = now.isocalendar()
+def get_week_id_from_date(dt_obj):
+    year, week, _ = dt_obj.isocalendar()
     return f"{year}-W{week:02d}"
-
-def time_until_weekly_reset():
-    now = datetime.utcnow()
-    days_ahead = 7 - now.weekday()
-    next_monday = (now + timedelta(days=days_ahead)).replace(hour=0, minute=0, second=0, microsecond=0)
-    diff = next_monday - now
-    days = diff.days
-    hours = diff.seconds // 3600
-    return f"{days}d {hours}h"
 
 def format_seconds(total_sec):
     mins = total_sec // 60
     secs = total_sec % 60
     return f"{mins}:{secs:02d}"
 
-# --- STRAVA OAUTH & ACTIVITY SYNC ---
-def exchange_strava_code(auth_code):
-    client_id = st.secrets.get("STRAVA_CLIENT_ID", "")
-    client_secret = st.secrets.get("STRAVA_CLIENT_SECRET", "")
-    if not client_id or not client_secret:
-        return None, "STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET are not configured in Streamlit Secrets."
-    resp = requests.post(
-        "https://www.strava.com/oauth/token",
-        data={
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "code": auth_code,
-            "grant_type": "authorization_code"
-        },
-        timeout=10
-    )
-    if resp.status_code == 200:
-        return resp.json(), None
-    return None, f"Strava OAuth error ({resp.status_code}): {resp.text}"
+# --- RUNNING STREAK CALCULATOR ---
+def calculate_running_streak(run_dates_list, frozen_dates_csv):
+    """
+    Counts consecutive days with either a logged run or an active Streak Freeze.
+    """
+    active_dates = set(run_dates_list)
+    if frozen_dates_csv:
+        for d in frozen_dates_csv.split(","):
+            if d.strip():
+                active_dates.add(d.strip())
 
-def sync_strava_activities(username, access_token):
-    """Fetches real Run activities (both daily training runs and races) from Strava API v3."""
-    headers = {"Authorization": f"Bearer {access_token}"}
-    resp = requests.get(
-        "https://www.strava.com/api/v3/athlete/activities",
-        headers=headers,
-        params={"per_page": 30},
-        timeout=10
-    )
-    if resp.status_code != 200:
-        return 0, f"Strava API returned {resp.status_code}. Token may be expired or invalid."
+    today = datetime.today().date()
+    yesterday = today - timedelta(days=1)
 
-    activities = resp.json()
-    imported_count = 0
-    conn = sqlite3.connect(DB_FILE)
-    c = conn.cursor()
+    if today.strftime("%Y-%m-%d") in active_dates:
+        cursor = today
+    elif yesterday.strftime("%Y-%m-%d") in active_dates:
+        cursor = yesterday
+    else:
+        return 0
 
-    for act in activities:
-        if act.get("type") != "Run" and act.get("sport_type") not in ("Run", "TrailRun", "VirtualRun"):
-            continue
-        act_id = str(act.get("id"))
-        dist_meters = act.get("distance", 0)
-        moving_sec = act.get("moving_time", 0)
-        if dist_meters <= 0 or moving_sec <= 0:
-            continue
+    streak = 0
+    while cursor.strftime("%Y-%m-%d") in active_dates:
+        streak += 1
+        cursor -= timedelta(days=1)
+    return streak
 
-        miles = round(dist_meters / 1609.344, 2)
-        minutes = round(moving_sec / 60.0, 2)
-        start_local = act.get("start_date_local", "")[:10]
-        try:
-            dt = datetime.strptime(start_local, "%Y-%m-%d")
-            wk = f"{dt.isocalendar()[0]}-W{dt.isocalendar()[1]:02d}"
-        except ValueError:
-            wk = get_current_week_id()
+# --- DAILY CHALLENGES (BASE = 5 GEMS | DOUBLE OR NOTHING = 10 GEMS) ---
+DAILY_CHALLENGES = [
+    {
+        "base_title": "Run 4 x 400m Repeats",
+        "base_desc": "Run 4 laps (400m each, ~1.0 mile total) with 90s rest between reps.",
+        "hard_title": "DOUBLE OR NOTHING: Run 8 x 400m Repeats",
+        "hard_desc": "Double the volume: complete 8 x 400m repeats (~2.0 miles total) at faster than 5K pace."
+    },
+    {
+        "base_title": "Run 6 or More Miles",
+        "base_desc": "Log a single run or combined daily mileage of at least 6.0 miles.",
+        "hard_title": "DOUBLE OR NOTHING: Run 10 or More Miles",
+        "hard_desc": "Push into double digits: log at least 10.0 miles today."
+    },
+    {
+        "base_title": "20-Minute Tempo Effort",
+        "base_desc": "Run for at least 20 continuous minutes at a steady tempo pace.",
+        "hard_title": "DOUBLE OR NOTHING: 40-Minute Progression Run",
+        "hard_desc": "Run for at least 40 minutes, finishing the last 10 minutes faster than you started."
+    },
+    {
+        "base_title": "5K Distance Grind (3.1 Miles)",
+        "base_desc": "Complete at least 3.1 miles today.",
+        "hard_title": "DOUBLE OR NOTHING: 10K Distance Grind (6.2 Miles)",
+        "hard_desc": "Complete at least 6.2 miles today without skipping a step."
+    },
+    {
+        "base_title": "6 x 200m Speed Strides",
+        "base_desc": "Log your daily run plus 6 fast 200m strides.",
+        "hard_title": "DOUBLE OR NOTHING: 12 x 200m Sprint Ladder",
+        "hard_desc": "Complete 12 fast 200m repeats with short jog recoveries."
+    },
+    {
+        "base_title": "45-Minute Endurance Run",
+        "base_desc": "Stay on your feet running for at least 45 minutes today.",
+        "hard_title": "DOUBLE OR NOTHING: 75-Minute Long Run",
+        "hard_desc": "Complete a 75-minute endurance run today."
+    },
+    {
+        "base_title": "5-Mile Sunday Shakeout",
+        "base_desc": "Log at least 5.0 miles to close out the training week.",
+        "hard_title": "DOUBLE OR NOTHING: 9-Mile Sunday Long Run",
+        "hard_desc": "Log at least 9.0 miles to cap off your week."
+    }
+]
 
-        # workout_type == 1 on Strava indicates a Race; otherwise it's a non-race Training Run
-        is_race = act.get("workout_type") == 1
-        r_type = "Race" if is_race else "Training Run"
-        r_name = act.get("name", "Strava Run")
+def get_todays_challenge():
+    day_idx = datetime.today().toordinal() % len(DAILY_CHALLENGES)
+    return DAILY_CHALLENGES[day_idx]
 
-        try:
-            c.execute(
-                """INSERT INTO runs (username, run_date, miles, minutes, run_type, race_name, source, strava_activity_id, week_id)
-                   VALUES (?, ?, ?, ?, ?, ?, 'Strava', ?, ?)""",
-                (username, start_local, miles, minutes, r_type, r_name, act_id, wk)
-            )
-            imported_count += 1
-        except sqlite3.IntegrityError:
-            # Already synced this Strava activity ID
-            pass
-
-    conn.commit()
-    conn.close()
-    return imported_count, None
-
-# --- AI ATHLETIC.NET RACE SEARCH ---
+# --- 2026 ATHLETIC.NET RACE GRABBER ---
 EVENT_MILES_MAP = {
     "800m": 0.497, "800": 0.497,
     "1500m": 0.932, "1500": 0.932,
@@ -338,8 +358,7 @@ EVENT_MILES_MAP = {
     "3000m": 1.864, "3000": 1.864,
     "3200m": 1.988, "3200": 1.988, "2 mile": 2.0,
     "5000m": 3.107, "5000": 3.107, "5k": 3.107,
-    "8k": 4.971, "10000m": 6.214, "10k": 6.214,
-    "half marathon": 13.109, "marathon": 26.219
+    "8k": 4.971, "10000m": 6.214, "10k": 6.214
 }
 
 def parse_time_to_minutes(time_str):
@@ -353,156 +372,70 @@ def parse_time_to_minutes(time_str):
         return None
     return None
 
-def search_athletic_net_race(athlete_name, chosen_race):
-    query = f'site:athletic.net "{athlete_name}" "{chosen_race}"'
+def grab_2026_athletic_net_races(search_term):
+    """
+    Searches public Athletic.net indexed pages specifically for 2026 races matching the runner or meet,
+    saves any discovered 2026 results into the 2026 Athletic.net Race Leaderboard table, and returns count.
+    """
+    query = f'site:athletic.net "2026" "{search_term}"'
     search_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    athletic_direct_link = f"https://www.athletic.net/Search.aspx?q={urllib.parse.quote(athlete_name)}"
+    athletic_link = f"https://www.athletic.net/Search.aspx?q={urllib.parse.quote(search_term)}"
 
+    added = 0
     try:
         resp = requests.get(search_url, headers=headers, timeout=8)
         clean_text = re.sub(r"<[^>]+>", " ", resp.text)
         clean_text = re.sub(r"\s+", " ", clean_text)
 
-        time_matches = re.findall(r"\b(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,2})?)\b", clean_text)
-        detected_miles = 3.107
-        detected_event = "5K"
+        # Find snippets containing "2026" and a race time
+        snippets = re.findall(r"(.{0,90}2026.{0,120}\b\d{1,2}:\d{2}(?:\.\d{1,2})?\b.{0,60})", clean_text)
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
 
-        lower_combo = (chosen_race + " " + clean_text[:2000]).lower()
-        for ev_key, miles_val in EVENT_MILES_MAP.items():
-            if ev_key in lower_combo:
-                detected_miles = miles_val
-                detected_event = ev_key.upper()
-                break
+        for snip in snippets[:10]:
+            tm_match = re.search(r"\b(\d{1,2}:\d{2}(?:\.\d{1,2})?)\b", snip)
+            if not tm_match:
+                continue
+            raw_time = tm_match.group(1)
+            mins = parse_time_to_minutes(raw_time)
+            if not mins or not (1.5 <= mins <= 120.0):
+                continue
 
-        valid_minutes = None
-        raw_time = None
-        for tm in time_matches:
-            mins = parse_time_to_minutes(tm)
-            if mins and 1.5 <= mins <= 300.0:
-                valid_minutes = mins
-                raw_time = tm
-                break
+            ev_name = "5K / Track"
+            ev_miles = 3.107
+            low_snip = snip.lower()
+            for k, m_val in EVENT_MILES_MAP.items():
+                if k in low_snip:
+                    ev_name = k.upper()
+                    ev_miles = m_val
+                    break
 
-        if valid_minutes:
-            return {
-                "found": True,
-                "athlete": athlete_name,
-                "race": chosen_race,
-                "event": detected_event,
-                "miles": detected_miles,
-                "minutes": valid_minutes,
-                "raw_time": raw_time,
-                "search_link": athletic_direct_link
-            }
+            try:
+                c.execute(
+                    """INSERT INTO athletic_2026_races (athlete_name, meet_name, event_name, finish_time, minutes, miles, race_year)
+                       VALUES (?, ?, ?, ?, ?, ?, 2026)""",
+                    (search_term.title(), f"2026 Athletic.net ({search_term})", ev_name, raw_time, mins, ev_miles)
+                )
+                added += 1
+            except sqlite3.IntegrityError:
+                pass
+
+        conn.commit()
+        conn.close()
     except Exception:
         pass
 
-    return {
-        "found": False,
-        "athlete": athlete_name,
-        "race": chosen_race,
-        "search_link": athletic_direct_link
-    }
-
-# --- 10 LEAGUES & COMPETITIONS DATA ---
-LEAGUES = [
-    {"tier": 1, "name": "League 1: Bronze Stride", "min_miles": 0, "competitions": ["Neighborhood 5K Dash", "Park Loop Time Trial", "Morning Mile Qualifier", "Weekend Fun Run"]},
-    {"tier": 2, "name": "League 2: Iron Pacer", "min_miles": 15, "competitions": ["City Bridge 5K", "Riverfront 8K", "Track 3200m Open", "Dawn Patrol Sprint"]},
-    {"tier": 3, "name": "League 3: Steel Sprinter", "min_miles": 35, "competitions": ["County 10K Challenge", "Harbor Half-Mile Relay", "Twilight Track Classic", "Hill Climb Invitational"]},
-    {"tier": 4, "name": "League 4: Cobalt Endurance", "min_miles": 65, "competitions": ["Metro 10K Championship", "Lakeside 15K", "Mid-Season Mile Showdown", "Endurance Gauntlet"]},
-    {"tier": 5, "name": "League 5: Sapphire Tempo", "min_miles": 100, "competitions": ["State Qualifier 5K", "Valley Half-Marathon", "Tempo Track Series", "Coastal 12K"]},
-    {"tier": 6, "name": "League 6: Obsidian Vanguard", "min_miles": 150, "competitions": ["Regional 10K Finals", "Summit Trail 15K", "Night Owl 5000m", "Capital City Half"]},
-    {"tier": 7, "name": "League 7: Titanium Elite", "min_miles": 220, "competitions": ["National Qualifier 5K", "Grand Canyon 20K", "Premier Track Invitational", "Speedway 10-Miler"]},
-    {"tier": 8, "name": "League 8: Diamond Velocity", "min_miles": 300, "competitions": ["Pro-Am 10,000m", "Alpine Ridge Half", "Diamond Mile Finals", "Continental 15K"]},
-    {"tier": 9, "name": "League 9: Mythic Marathoner", "min_miles": 400, "competitions": ["World Trial 5000m", "Oceanic Marathon Qualifier", "Legends Track Classic", "Ultra-Pace 25K"]},
-    {"tier": 10, "name": "League 10: Apex Olympus", "min_miles": 550, "competitions": ["Apex World Championship 10K", "Olympus Marathon", "Golden Spike Mile", "Titan 50K Finale"]}
-]
-
-# --- REAL STRAVA & REGISTERED RUNNER LEADERBOARD (UP TO 30 REAL RUNNERS) ---
-def get_real_matched_leaderboard(current_username, user_avg_pace):
-    week_id = get_current_week_id()
-    conn = sqlite3.connect(DB_FILE)
-    users_df = pd.read_sql_query("SELECT username, full_name, strava_athlete_id FROM users", conn)
-    all_runs_df = pd.read_sql_query("SELECT username, miles, minutes, source, week_id FROM runs", conn)
-    conn.close()
-
-    entries = []
-    for _, u_row in users_df.iterrows():
-        uname = u_row["username"]
-        display_name = u_row["full_name"] if u_row["full_name"] else uname
-        u_runs = all_runs_df[all_runs_df["username"] == uname]
-
-        total_m = u_runs["miles"].sum() if not u_runs.empty else 0.0
-        total_min = u_runs["minutes"].sum() if not u_runs.empty else 0.0
-        wk_m = u_runs[u_runs["week_id"] == week_id]["miles"].sum() if not u_runs.empty else 0.0
-        pace = (total_min / total_m) if total_m > 0 else None
-
-        has_strava = bool(u_row["strava_athlete_id"]) or (not u_runs.empty and "Strava" in u_runs["source"].values)
-        badge = "🟠 Strava Verified" if has_strava else "👟 Logged Runner"
-
-        # Match real runners whose pace is within +/- 1.25 min/mi of the current user (or include all if user hasn't logged yet)
-        if uname == current_username or user_avg_pace is None or pace is None or abs(pace - user_avg_pace) <= 1.25:
-            entries.append({
-                "username": uname,
-                "Runner": f"{display_name} (You)" if uname == current_username else display_name,
-                "Verification": badge,
-                "Weekly Miles": round(wk_m, 2),
-                "Avg Pace (min/mi)": round(pace, 2) if pace is not None else None,
-                "5K Est. Time": format_seconds(int(pace * 3.10686 * 60)) if pace is not None else "No Runs Yet",
-                "is_user": (uname == current_username),
-                "pace_diff": abs(pace - user_avg_pace) if (pace is not None and user_avg_pace is not None) else 0.0
-            })
-
-    df = pd.DataFrame(entries)
-    if df.empty:
-        return df
-
-    # Keep current user + top 29 closest real runners (30 max)
-    user_part = df[df["is_user"] == True]
-    others_part = df[df["is_user"] == False].sort_values(by=["pace_diff", "Weekly Miles"], ascending=[True, False]).head(29)
-    combined = pd.concat([user_part, others_part], ignore_index=True)
-
-    combined = combined.sort_values(by=["Weekly Miles", "Avg Pace (min/mi)"], ascending=[False, True], na_position="last").reset_index(drop=True)
-    combined.index += 1
-    combined.index.name = "Rank"
-    return combined
+    return added, athletic_link
 
 # --- SESSION STATE ---
 if "logged_in_user" not in st.session_state:
     st.session_state.logged_in_user = None
-if "selected_rival" not in st.session_state:
-    st.session_state.selected_rival = None
-if "athletic_result" not in st.session_state:
-    st.session_state.athletic_result = None
-
-# --- HANDLE STRAVA OAUTH REDIRECT CALLBACK ---
-query_params = st.query_params
-if "code" in query_params and st.session_state.logged_in_user:
-    auth_code = query_params["code"]
-    token_data, err = exchange_strava_code(auth_code)
-    if token_data:
-        access_tok = token_data.get("access_token")
-        athlete_info = token_data.get("athlete", {})
-        athlete_id = str(athlete_info.get("id", ""))
-        conn = sqlite3.connect(DB_FILE)
-        conn.execute(
-            "UPDATE users SET strava_athlete_id = ?, strava_access_token = ? WHERE username = ?",
-            (athlete_id, access_tok, st.session_state.logged_in_user)
-        )
-        conn.commit()
-        conn.close()
-        sync_strava_activities(st.session_state.logged_in_user, access_tok)
-        st.query_params.clear()
-        st.rerun()
-    else:
-        st.error(err)
-        st.query_params.clear()
 
 # --- AUTHENTICATION VIEW ---
 if not st.session_state.logged_in_user:
     st.title("🏃 RUNNINGRIVALS.NET")
-    st.caption("Sign in to sync your Strava runs, log daily training miles, climb the 10 leagues, and race real Strava runners.")
+    st.caption("Sign in to track your 2026 Athletic.net races, weekly training mileage, daily challenges, streaks, and earn Gems toward a Running Rivals shirt.")
     
     tab_login, tab_signup = st.tabs(["Sign In", "Create Account"])
     
@@ -525,7 +458,7 @@ if not st.session_state.logged_in_user:
     with tab_signup:
         with st.form("signup_form"):
             new_u = st.text_input("Choose Username")
-            full_n = st.text_input("Your Full Name (for Strava & Athletic.net matching)")
+            full_n = st.text_input("Your Full Name (for 2026 Athletic.net race lookup)")
             new_p = st.text_input("Choose Password", type="password")
             if st.form_submit_button("Create Account"):
                 if not new_u.strip() or not new_p:
@@ -534,8 +467,10 @@ if not st.session_state.logged_in_user:
                     try:
                         conn = sqlite3.connect(DB_FILE)
                         c = conn.cursor()
-                        c.execute("INSERT INTO users (username, password_hash, full_name) VALUES (?, ?, ?)",
-                                  (new_u.strip(), hash_pw(new_p), full_n.strip() or new_u.strip()))
+                        c.execute(
+                            "INSERT INTO users (username, password_hash, full_name, gems, streak_freezes, frozen_dates) VALUES (?, ?, ?, 0, 0, '')",
+                            (new_u.strip(), hash_pw(new_p), full_n.strip() or new_u.strip())
+                        )
                         conn.commit()
                         conn.close()
                         st.session_state.logged_in_user = new_u.strip()
@@ -544,264 +479,358 @@ if not st.session_state.logged_in_user:
                         st.error("Username already taken.")
     st.stop()
 
-# --- LOAD LOGGED-IN USER DATA ---
+# --- LOAD USER DATA ---
 user = st.session_state.logged_in_user
-current_week = get_current_week_id()
+today_str = datetime.today().strftime("%Y-%m-%d")
+yesterday_str = (datetime.today() - timedelta(days=1)).strftime("%Y-%m-%d")
 
 conn = sqlite3.connect(DB_FILE)
+user_row = conn.execute(
+    "SELECT full_name, gems, streak_freezes, frozen_dates, shirt_claimed, shirt_details FROM users WHERE username = ?",
+    (user,)
+).fetchone()
 runs_df = pd.read_sql_query("SELECT * FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC", conn, params=(user,))
-user_row = conn.execute("SELECT full_name, strava_athlete_id, strava_access_token FROM users WHERE username = ?", (user,)).fetchone()
+today_challenge_row = conn.execute(
+    "SELECT id, status, gems_earned FROM challenge_logs WHERE username = ? AND challenge_date = ?",
+    (user, today_str)
+).fetchone()
 conn.close()
 
 saved_full_name = user_row[0] if (user_row and user_row[0]) else user
-strava_id = user_row[1] if user_row else None
-strava_token = user_row[2] if user_row else None
+user_gems = user_row[1] if (user_row and user_row[1] is not None) else 0
+streak_freezes = user_row[2] if (user_row and user_row[2] is not None) else 0
+frozen_dates_csv = user_row[3] if (user_row and user_row[3]) else ""
+shirt_claimed = bool(user_row[4]) if user_row else False
+shirt_details = user_row[5] if user_row else ""
 
 total_miles = runs_df["miles"].sum() if not runs_df.empty else 0.0
-weekly_miles = runs_df[runs_df["week_id"] == current_week]["miles"].sum() if not runs_df.empty else 0.0
-
-if not runs_df.empty and runs_df["miles"].sum() > 0:
-    avg_pace = runs_df["minutes"].sum() / runs_df["miles"].sum()
-else:
-    avg_pace = None
-
-current_league = LEAGUES[0]
-for lg in LEAGUES:
-    if total_miles >= lg["min_miles"]:
-        current_league = lg
+total_minutes = runs_df["minutes"].sum() if not runs_df.empty else 0.0
+weeks_trained = runs_df["week_id"].nunique() if not runs_df.empty else 0
+run_dates_list = runs_df["run_date"].tolist() if not runs_df.empty else []
+current_streak = calculate_running_streak(run_dates_list, frozen_dates_csv)
 
 # --- SIDEBAR ---
 with st.sidebar:
     st.header(f"Runner: {saved_full_name}")
-    if strava_id or strava_token:
-        st.success("🟠 Strava Connected")
-    st.metric("Total Career Miles", f"{total_miles:.1f} mi")
-    st.metric("This Week's Miles", f"{weekly_miles:.1f} mi")
-    st.metric("Average Pace", f"{avg_pace:.2f} min/mi" if avg_pace is not None else "No Runs Yet")
     st.markdown(f"""
     <div class="tier-box">
-        <strong>Current Tier:</strong><br>
-        {current_league['name']}
+        <strong>🔥 Running Streak:</strong> {current_streak} Day(s)<br>
+        <strong>💎 Gems Balance:</strong> {user_gems} / 300 Gems<br>
+        <strong>🧊 Streak Freezes Owned:</strong> {streak_freezes}
     </div>
     """, unsafe_allow_html=True)
+
+    st.metric("Weeks Trained", f"{weeks_trained} wk(s)")
+    st.metric("Total Minutes Run", f"{total_minutes:.1f} min")
+    st.metric("Total Miles Run", f"{total_miles:.1f} mi")
+
     if st.button("Sign Out"):
         st.session_state.logged_in_user = None
-        st.session_state.selected_rival = None
-        st.session_state.athletic_result = None
         st.rerun()
 
 # --- MAIN APP TABS ---
 st.title("🏃 RUNNINGRIVALS.NET")
 tab1, tab2, tab3, tab4 = st.tabs([
-    "🏃 Strava Sync & Log Runs",
-    "🏆 Weekly Leaderboard (Real Runners)",
-    "⚔️ AI Rival Matchup",
-    "🏟️ 10 Leagues & Competitions"
+    "🏅 2026 Athletic.net Leaderboard",
+    "📅 Training Weeks Leaderboard",
+    "🎯 Daily Challenges & Streak",
+    "👕 300-Gem Shirt Reward"
 ])
 
-# === TAB 1: STRAVA SYNC, ATHLETIC.NET & NON-RACE / RACE LOGGING ===
+# === TAB 1: 2026 ATHLETIC.NET RACES LEADERBOARD ===
 with tab1:
-    st.subheader("🟠 Sync Real Runs from Strava")
-    st.caption("Connect your Strava account to automatically import all your daily runs, workouts, and races.")
+    st.subheader("🏅 2026 Athletic.net Races Leaderboard")
+    st.caption("Grab 2026 race results from Athletic.net or log a 2026 race to rank on the board.")
 
-    s_col1, s_col2 = st.columns(2)
-    with s_col1:
-        strava_client_id = st.secrets.get("STRAVA_CLIENT_ID", "")
-        redirect_uri = st.secrets.get("STRAVA_REDIRECT_URI", "https://runningrivels.streamlit.app/")
-        if strava_client_id:
-            auth_url = (
-                f"https://www.strava.com/oauth/authorize?client_id={strava_client_id}"
-                f"&response_type=code&redirect_uri={urllib.parse.quote(redirect_uri)}"
-                f"&approval_prompt=auto&scope=read,activity:read_all"
-            )
-            st.link_button("🔗 Connect with Strava OAuth", auth_url)
-        else:
-            st.info("Add `STRAVA_CLIENT_ID` & `STRAVA_CLIENT_SECRET` in Streamlit Secrets for 1-click Strava OAuth, or paste your Strava Access Token on the right.")
+    with st.form("grab_2026_form"):
+        c_s1, c_s2 = st.columns([3, 1])
+        search_athlete_or_meet = c_s1.text_input("Search Runner Name or 2026 Meet on Athletic.net:", value=saved_full_name)
+        submitted_grab = c_s2.form_submit_button("🔎 Grab 2026 Races")
 
-    with s_col2:
-        with st.form("strava_token_form"):
-            tok_input = st.text_input("Strava Access Token (from strava.com/settings/api)", value=strava_token or "", type="password")
-            if st.form_submit_button("🔄 Sync My Strava Runs"):
-                if not tok_input.strip():
-                    st.warning("Paste your Strava Access Token first.")
+    if submitted_grab and search_athlete_or_meet.strip():
+        with st.spinner(f"Grabbing 2026 Athletic.net races for {search_athlete_or_meet.strip()}..."):
+            added_cnt, ext_link = grab_2026_athletic_net_races(search_athlete_or_meet.strip())
+            if added_cnt > 0:
+                st.success(f"Grabbed {added_cnt} new 2026 race result(s) from Athletic.net!")
+                st.rerun()
+            else:
+                st.warning(f"No new public 2026 race snippets auto-extracted for **{search_athlete_or_meet.strip()}**. [View directly on Athletic.net]({ext_link}) or add your 2026 race below:")
+
+    with st.expander("➕ Add a 2026 Athletic.net Race Result Manually"):
+        with st.form("add_2026_race_manual", clear_on_submit=True):
+            m1, m2, m3, m4, m5 = st.columns(5)
+            r26_athlete = m1.text_input("Runner Name", value=saved_full_name)
+            r26_meet = m2.text_input("2026 Meet Name", placeholder="e.g., 2026 League Finals")
+            r26_event = m3.selectbox("Event", ["800m", "1600m", "1 Mile", "3200m", "5K", "10K"])
+            r26_time = m4.text_input("Official Time (MM:SS.ss)", placeholder="e.g., 17:45.20")
+            r26_miles = m5.number_input("Distance (Miles)", min_value=0.1, max_value=50.0, value=3.11, step=0.01)
+
+            if st.form_submit_button("Save 2026 Race"):
+                parsed_mins = parse_time_to_minutes(r26_time)
+                if not r26_meet.strip() or not parsed_mins:
+                    st.error("Enter a meet name and valid time like 4:42.10 or 17:45.")
                 else:
                     conn = sqlite3.connect(DB_FILE)
-                    conn.execute("UPDATE users SET strava_access_token = ? WHERE username = ?", (tok_input.strip(), user))
-                    conn.commit()
+                    try:
+                        conn.execute(
+                            """INSERT INTO athletic_2026_races (athlete_name, meet_name, event_name, finish_time, minutes, miles, race_year)
+                               VALUES (?, ?, ?, ?, ?, ?, 2026)""",
+                            (r26_athlete.strip(), r26_meet.strip(), r26_event, r26_time.strip(), parsed_mins, r26_miles)
+                        )
+                        conn.commit()
+                        st.success("2026 race added to the leaderboard!")
+                    except sqlite3.IntegrityError:
+                        st.warning("This exact 2026 race entry is already on the leaderboard.")
                     conn.close()
-                    count, err = sync_strava_activities(user, tok_input.strip())
-                    if err:
-                        st.error(err)
-                    else:
-                        st.success(f"Synced {count} new Strava run(s)!")
-                        st.rerun()
+                    st.rerun()
 
-    st.divider()
-    st.subheader("📝 Log Any Run (Training Run, Easy Run, Tempo, Long Run, or Race)")
-    with st.form("log_run_form", clear_on_submit=True):
+    conn = sqlite3.connect(DB_FILE)
+    races_2026_df = pd.read_sql_query(
+        "SELECT athlete_name, meet_name, event_name, finish_time, minutes, miles FROM athletic_2026_races WHERE race_year = 2026",
+        conn
+    )
+    conn.close()
+
+    if races_2026_df.empty:
+        st.info("No 2026 races grabbed yet. Use the search bar above to pull 2026 Athletic.net races or add your 2026 race result.")
+    else:
+        races_2026_df["Pace (min/mi)"] = (races_2026_df["minutes"] / races_2026_df["miles"]).round(2)
+        races_2026_df = races_2026_df.sort_values(by=["Pace (min/mi)", "minutes"], ascending=[True, True]).reset_index(drop=True)
+        races_2026_df.index += 1
+        races_2026_df.index.name = "Rank"
+        display_2026 = races_2026_df[["athlete_name", "meet_name", "event_name", "finish_time", "Pace (min/mi)"]]
+        display_2026.columns = ["Runner", "2026 Meet", "Event", "Official Time", "Pace (min/mi)"]
+        st.dataframe(display_2026, use_container_width=True)
+
+# === TAB 2: TRAINING WEEKS LEADERBOARD (MINUTES & MILES) + RUN LOGGER ===
+with tab2:
+    st.subheader("📝 Log a Training Run or Workout")
+    with st.form("log_training_run", clear_on_submit=True):
         c1, c2, c3, c4, c5 = st.columns(5)
         r_date = c1.date_input("Date", value=datetime.today())
-        r_type = c2.selectbox("Run Type", ["Training Run", "Easy Run", "Long Run", "Tempo / Workout", "Race"])
-        r_miles = c3.number_input("Miles Run", min_value=0.1, max_value=100.0, value=3.0, step=0.1)
-        r_mins = c4.number_input("Total Time (Minutes)", min_value=0.5, max_value=1000.0, value=22.0, step=0.1)
-        r_name = c5.text_input("Run Title / Notes", placeholder="e.g., Morning Neighborhood Loop")
-        
-        if st.form_submit_button("Save Run"):
-            wk = f"{r_date.isocalendar()[0]}-W{r_date.isocalendar()[1]:02d}"
-            label = r_name.strip() if r_name.strip() else r_type
+        r_type = c2.selectbox("Run Type", ["Training Run", "4x400m Repeats", "Long Run", "Tempo Run", "Easy Run", "Race"])
+        r_miles = c3.number_input("Miles Run", min_value=0.1, max_value=100.0, value=4.0, step=0.1)
+        r_mins = c4.number_input("Minutes Run", min_value=0.5, max_value=1000.0, value=30.0, step=0.5)
+        r_title = c5.text_input("Notes / Workout Title", placeholder="e.g., Morning Run")
+
+        if st.form_submit_button("Save Run & Extend Streak"):
+            wk = get_week_id_from_date(r_date)
             conn = sqlite3.connect(DB_FILE)
             conn.execute(
                 """INSERT INTO runs (username, run_date, miles, minutes, run_type, race_name, source, week_id)
-                   VALUES (?, ?, ?, ?, ?, ?, 'Manual', ?)""",
-                (user, str(r_date), r_miles, r_mins, r_type, label, wk)
+                   VALUES (?, ?, ?, ?, ?, ?, 'Training Log', ?)""",
+                (user, str(r_date), r_miles, r_mins, r_type, r_title.strip() or r_type, wk)
             )
             conn.commit()
             conn.close()
-            st.success(f"Logged {r_miles} miles ({r_type}) in {r_mins} mins!")
+            st.success(f"Logged {r_miles} miles ({r_mins} mins) for week {wk}!")
             st.rerun()
 
-    with st.expander("🔍 Optional: Search Athletic.net for an Official Race"):
-        with st.form("athletic_search_form"):
-            sc1, sc2 = st.columns(2)
-            search_name = sc1.text_input("Athlete Full Name", value=saved_full_name)
-            chosen_race = sc2.text_input("Race / Meet Name", placeholder="e.g., Mt. SAC Invitational")
-            if st.form_submit_button("🔎 Search Athletic.net"):
-                if search_name.strip() and chosen_race.strip():
-                    with st.spinner(f"Searching Athletic.net for {search_name}..."):
-                        st.session_state.athletic_result = search_athletic_net_race(search_name.strip(), chosen_race.strip())
-        res = st.session_state.athletic_result
-        if res:
-            if res["found"]:
-                st.success(f"Found: **{res['athlete']}** — **{res['race']}** ({res['event']}) | Time: **{res['raw_time']}**")
-                if st.button("➕ Import Race Into My Runs"):
-                    today_str = datetime.today().strftime("%Y-%m-%d")
-                    wk = get_current_week_id()
+    st.divider()
+    st.subheader("🏆 Training Weeks Leaderboard (Total Weeks, Minutes & Miles)")
+    st.caption("Ranks every runner by total weeks trained, cumulative minutes run, and cumulative miles run.")
+
+    conn = sqlite3.connect(DB_FILE)
+    all_users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
+    all_runs_df = pd.read_sql_query("SELECT username, run_date, miles, minutes, run_type, race_name, week_id FROM runs", conn)
+    conn.close()
+
+    lb_rows = []
+    for _, u_r in all_users_df.iterrows():
+        uname = u_r["username"]
+        dname = u_r["full_name"] if u_r["full_name"] else uname
+        u_runs = all_runs_df[all_runs_df["username"] == uname]
+        wks = u_runs["week_id"].nunique() if not u_runs.empty else 0
+        mins = round(u_runs["minutes"].sum(), 1) if not u_runs.empty else 0.0
+        mls = round(u_runs["miles"].sum(), 2) if not u_runs.empty else 0.0
+        lb_rows.append({
+            "Runner": f"{dname} (You)" if uname == user else dname,
+            "Weeks Trained": wks,
+            "Total Minutes Run": mins,
+            "Total Miles Run": mls
+        })
+
+    train_lb = pd.DataFrame(lb_rows).sort_values(
+        by=["Weeks Trained", "Total Miles Run", "Total Minutes Run"],
+        ascending=[False, False, False]
+    ).reset_index(drop=True)
+    train_lb.index += 1
+    train_lb.index.name = "Rank"
+    st.dataframe(train_lb, use_container_width=True)
+
+    st.subheader("Your Weekly Training Breakdown & Prior Runs")
+    if runs_df.empty:
+        st.info("No runs logged yet. Log your first run above to start your training weeks and running streak!")
+    else:
+        weekly_summary = runs_df.groupby("week_id", as_index=False).agg(
+            Runs=("id", "count"),
+            Minutes=("minutes", "sum"),
+            Miles=("miles", "sum")
+        ).sort_values("week_id", ascending=False)
+        weekly_summary.columns = ["Training Week", "Runs Logged", "Total Minutes", "Total Miles"]
+        st.dataframe(weekly_summary, use_container_width=True, hide_index=True)
+
+# === TAB 3: DAILY CHALLENGES, DOUBLE OR NOTHING, & RUNNING STREAK PROTECTION ===
+with tab3:
+    col_ch, col_st = st.columns([3, 2])
+
+    with col_ch:
+        st.subheader("🎯 Today's Daily Challenge")
+        challenge = get_todays_challenge()
+
+        if today_challenge_row is None:
+            st.markdown(f"""
+            <div class="card">
+                <h4>Standard Challenge (+5 💎 Gems)</h4>
+                <p><strong>{challenge['base_title']}</strong></p>
+                <p>{challenge['base_desc']}</p>
+            </div>
+            """, unsafe_allow_html=True)
+
+            b1, b2 = st.columns(2)
+            with b1:
+                if st.button("✅ Complete Standard Challenge (+5 Gems)"):
                     conn = sqlite3.connect(DB_FILE)
                     conn.execute(
-                        """INSERT INTO runs (username, run_date, miles, minutes, run_type, race_name, source, week_id)
-                           VALUES (?, ?, ?, ?, 'Race', ?, 'Athletic.net', ?)""",
-                        (user, today_str, res["miles"], res["minutes"], f"{res['race']} ({res['event']})", wk)
+                        "INSERT INTO challenge_logs (username, challenge_date, status, gems_earned) VALUES (?, ?, 'completed_standard', 5)",
+                        (user, today_str)
+                    )
+                    conn.execute("UPDATE users SET gems = gems + 5 WHERE username = ?", (user,))
+                    conn.commit()
+                    conn.close()
+                    st.rerun()
+
+            with b2:
+                if st.button("🎲 Go Double or Nothing (10 Gems or 0!)"):
+                    conn = sqlite3.connect(DB_FILE)
+                    conn.execute(
+                        "INSERT INTO challenge_logs (username, challenge_date, status, gems_earned) VALUES (?, ?, 'double_or_nothing_active', 0)",
+                        (user, today_str)
                     )
                     conn.commit()
                     conn.close()
-                    st.session_state.athletic_result = None
                     st.rerun()
-            else:
-                st.warning(f"No public snippet found. [Open Athletic.net directly]({res['search_link']}) and log it above.")
 
-    st.subheader("Your Prior Runs (Training Runs & Races)")
-    if runs_df.empty:
-        st.info("No runs logged yet. Sync your Strava account or log a training run above!")
-    else:
-        display_runs = runs_df[["run_date", "run_type", "race_name", "miles", "minutes", "source"]].copy()
-        display_runs["Pace (min/mi)"] = (display_runs["minutes"] / display_runs["miles"]).round(2)
-        display_runs.columns = ["Date", "Type", "Title / Event", "Miles", "Minutes", "Source", "Pace (min/mi)"]
-        st.dataframe(display_runs, use_container_width=True, hide_index=True)
-
-# === TAB 2: WEEKLY REAL-RUNNER LEADERBOARD ===
-with tab2:
-    col_a, col_b = st.columns([3, 1])
-    with col_a:
-        st.subheader(f"Weekly Skill-Matched Leaderboard ({current_week})")
-        if avg_pace is not None:
-            st.caption(f"Showing real runners matched near your **{avg_pace:.2f} min/mi** pace (up to 30 runners).")
         else:
-            st.caption("Sync Strava or log a run to match with real runners at your pace.")
-    with col_b:
-        st.warning(f"⏳ Resets in: **{time_until_weekly_reset()}**")
+            status = today_challenge_row[1]
+            if status == "double_or_nothing_active":
+                st.markdown(f"""
+                <div class="rival-card">
+                    <h4>🎲 DOUBLE OR NOTHING ACTIVE (10 💎 Gems on the Line!)</h4>
+                    <p><strong>{challenge['hard_title']}</strong></p>
+                    <p>{challenge['hard_desc']}</p>
+                </div>
+                """, unsafe_allow_html=True)
 
-    lb_df = get_real_matched_leaderboard(user, avg_pace)
-    if not lb_df.empty:
-        st.dataframe(
-            lb_df[["Runner", "Verification", "Weekly Miles", "Avg Pace (min/mi)", "5K Est. Time"]],
-            use_container_width=True
-        )
-    if len(lb_df) <= 1:
-        st.info("You are the first real runner in this pace bracket! Share RunningRivals.net with friends or teammates so their Strava runs appear here.")
+                d1, d2 = st.columns(2)
+                with d1:
+                    if st.button("🏆 I Completed the Harder Challenge! (+10 Gems)"):
+                        conn = sqlite3.connect(DB_FILE)
+                        conn.execute(
+                            "UPDATE challenge_logs SET status = 'completed_double', gems_earned = 10 WHERE id = ?",
+                            (today_challenge_row[0],)
+                        )
+                        conn.execute("UPDATE users SET gems = gems + 10 WHERE username = ?", (user,))
+                        conn.commit()
+                        conn.close()
+                        st.rerun()
+                with d2:
+                    if st.button("💀 Failed / Forfeit Challenge (0 Gems)"):
+                        conn = sqlite3.connect(DB_FILE)
+                        conn.execute(
+                            "UPDATE challenge_logs SET status = 'failed_double', gems_earned = 0 WHERE id = ?",
+                            (today_challenge_row[0],)
+                        )
+                        conn.commit()
+                        conn.close()
+                        st.rerun()
 
-# === TAB 3: RIVAL SELECTOR & COMPARISON ===
-with tab3:
-    st.subheader("Next Run / Race Rival Selector & Head-to-Head")
-    lb_df = get_real_matched_leaderboard(user, avg_pace)
-    peers_only = lb_df[lb_df["is_user"] == False].reset_index(drop=True) if not lb_df.empty else pd.DataFrame()
+            elif status == "completed_standard":
+                st.success("🎉 You completed today's challenge and earned **+5 Gems**! Come back tomorrow for a new challenge.")
+            elif status == "completed_double":
+                st.success("🔥 CLUTCH! You won Double or Nothing today and earned **+10 Gems**!")
+            elif status == "failed_double":
+                st.error("💀 Double or Nothing lost today (0 Gems earned). Try again tomorrow!")
 
-    if peers_only.empty:
-        st.info("No other real Strava/registered runners are in your bracket yet. Once another runner signs up and logs/syncs runs, you can select them or let AI match you head-to-head!")
-    else:
-        compare_pace = avg_pace if avg_pace is not None else 7.0
-        c_pick, c_ai = st.columns(2)
-        with c_pick:
-            chosen_name = st.selectbox("Choose a Real Rival Manually:", peers_only["Runner"].tolist())
-            if st.button("Set Selected Rival"):
-                st.session_state.selected_rival = chosen_name
-
-        with c_ai:
-            st.write("Let AI pick your closest real Strava rival based on pace & weekly miles:")
-            if st.button("🤖 AI Pick Best Real Rival"):
-                valid_peers = peers_only.dropna(subset=["Avg Pace (min/mi)"]).copy()
-                if not valid_peers.empty:
-                    valid_peers["diff_score"] = (valid_peers["Avg Pace (min/mi)"] - compare_pace).abs() * 10 + (valid_peers["Weekly Miles"] - weekly_miles).abs()
-                    best_match = valid_peers.sort_values("diff_score").iloc[0]["Runner"]
-                else:
-                    best_match = peers_only.iloc[0]["Runner"]
-                st.session_state.selected_rival = best_match
-
-        rival_name = st.session_state.selected_rival if st.session_state.selected_rival in peers_only["Runner"].values else peers_only.iloc[0]["Runner"]
-        rival_row = peers_only[peers_only["Runner"] == rival_name].iloc[0]
-
+    with col_st:
+        st.subheader("🔥 Running Streak & Gem Shop")
         st.markdown(f"""
-        <div class="rival-card">
-            <h3>⚔️ Head-to-Head: {saved_full_name} vs. {rival_row['Runner']} ({rival_row['Verification']})</h3>
+        <div class="card">
+            <h3>Current Streak: {current_streak} Day(s)</h3>
+            <p>Log a run every day to build your streak. If you miss a day, use Gems to protect your streak!</p>
+            <p><strong>💎 Your Gems:</strong> {user_gems} Gems<br>
+            <strong>🧊 Streak Freezes Available:</strong> {streak_freezes}</p>
         </div>
         """, unsafe_allow_html=True)
 
-        m1, m2, m3 = st.columns(3)
-        rival_pace = rival_row["Avg Pace (min/mi)"]
+        if st.button("🧊 Buy Streak Freeze (15 Gems)"):
+            if user_gems >= 15:
+                conn = sqlite3.connect(DB_FILE)
+                conn.execute(
+                    "UPDATE users SET gems = gems - 15, streak_freezes = streak_freezes + 1 WHERE username = ?",
+                    (user,)
+                )
+                conn.commit()
+                conn.close()
+                st.success("Purchased 1 Streak Freeze for 15 Gems!")
+                st.rerun()
+            else:
+                st.error("You need 15 Gems to buy a Streak Freeze. Complete daily challenges to earn Gems!")
 
-        if avg_pace is not None and pd.notna(rival_pace):
-            pace_diff = round(avg_pace - rival_pace, 2)
-            user_5k_sec = int(avg_pace * 3.10686 * 60)
-            rival_5k_sec = int(rival_pace * 3.10686 * 60)
-            time_diff_sec = user_5k_sec - rival_5k_sec
+        # Check if yesterday was missed and offer to protect streak
+        frozen_set = set(d.strip() for d in frozen_dates_csv.split(",") if d.strip())
+        if yesterday_str not in run_dates_list and yesterday_str not in frozen_set:
+            st.warning(f"Missed yesterday ({yesterday_str})? Use a Streak Freeze to bridge the gap:")
+            if st.button(f"🛡️ Protect Streak for Yesterday ({yesterday_str})"):
+                if streak_freezes > 0:
+                    frozen_set.add(yesterday_str)
+                    new_csv = ",".join(sorted(frozen_set))
+                    conn = sqlite3.connect(DB_FILE)
+                    conn.execute(
+                        "UPDATE users SET streak_freezes = streak_freezes - 1, frozen_dates = ? WHERE username = ?",
+                        (new_csv, user)
+                    )
+                    conn.commit()
+                    conn.close()
+                    st.success(f"Streak protected for {yesterday_str}!")
+                    st.rerun()
+                else:
+                    st.error("You don't have any Streak Freezes. Buy one above for 15 Gems first!")
 
-            m1.metric(
-                "Average Pace (min/mi)",
-                f"{avg_pace:.2f} vs {rival_pace:.2f}",
-                delta=f"{-pace_diff:+.2f} min/mi faster" if pace_diff < 0 else f"{pace_diff:+.2f} min/mi slower",
-                delta_color="normal" if pace_diff <= 0 else "inverse"
-            )
-            m3.metric(
-                "Projected 5K Time",
-                f"{format_seconds(user_5k_sec)} vs {rival_row['5K Est. Time']}",
-                delta=f"{abs(time_diff_sec)}s {'ahead' if time_diff_sec <= 0 else 'behind'}",
-                delta_color="normal" if time_diff_sec <= 0 else "inverse"
-            )
-        else:
-            m1.metric("Average Pace (min/mi)", f"{avg_pace:.2f}" if avg_pace else "--", delta="Sync/log a run to compare")
-            m3.metric("Projected 5K Time", format_seconds(int(avg_pace * 3.10686 * 60)) if avg_pace else "--", delta="Sync/log a run to compare")
-
-        miles_diff = round(weekly_miles - rival_row["Weekly Miles"], 2)
-        m2.metric(
-            "Weekly Volume (Miles)",
-            f"{weekly_miles:.1f} vs {rival_row['Weekly Miles']:.1f}",
-            delta=f"{miles_diff:+.1f} mi"
-        )
-
-# === TAB 4: 10 LEAGUES & COMPETITIONS ===
+# === TAB 4: 300-GEM RUNNING RIVALS SHIRT REWARD ===
 with tab4:
-    st.subheader("10 Competitive Leagues & Events")
-    st.caption(f"You currently have **{total_miles:.1f} career miles** and are competing in **{current_league['name']}**.")
+    st.subheader("👕 Official Running Rivals Shirt Reward (300 Gems)")
+    progress_pct = min(1.0, user_gems / 300.0)
+    st.progress(progress_pct)
+    st.write(f"**Your Gem Progress:** {user_gems} / 300 Gems ({int(progress_pct * 100)}%)")
 
-    for lg in LEAGUES:
-        unlocked = total_miles >= lg["min_miles"]
-        status_badge = "✅ UNLOCKED" if unlocked else f"🔒 Requires {lg['min_miles']} Total Miles"
-        with st.expander(f"{lg['name']} — {status_badge}", expanded=(lg["tier"] == current_league["tier"])):
-            cols = st.columns(2)
-            for idx, comp in enumerate(lg["competitions"]):
-                with cols[idx % 2]:
-                    st.markdown(f"""
-                    <div class="card">
-                        <strong>🏅 {comp}</strong><br>
-                        <span style="color:#ffffff; font-size:0.9rem;">Tier {lg['tier']} Sanctioned Event • Strava Rival Matching Active</span>
-                    </div>
-                    """, unsafe_allow_html=True)
+    st.markdown("""
+    <div class="rival-card">
+        <h3>Running Rivals Custom Shirt</h3>
+        <p>Collect <strong>300 Gems</strong> by completing daily challenges (+5 Gems) or winning Double or Nothing (+10 Gems) to unlock a custom <strong>Running Rivals</strong> shirt!</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    if shirt_claimed:
+        st.success(f"✅ You have already claimed your Running Rivals shirt! Order details: **{shirt_details}**")
+    elif user_gems >= 300:
+        st.success("🎉 You have reached 300 Gems! Claim your Running Rivals shirt below:")
+        with st.form("claim_shirt_form"):
+            shirt_size = st.selectbox("Select Shirt Size", ["Youth Large", "Adult Small", "Adult Medium", "Adult Large", "Adult XL"])
+            shipping_info = st.text_input("Name & Delivery / Pickup Details")
+            if st.form_submit_button("👕 Redeem 300 Gems for Running Rivals Shirt"):
+                if not shipping_info.strip():
+                    st.warning("Please enter your name and delivery/pickup details.")
+                else:
+                    details = f"Size: {shirt_size} | {shipping_info.strip()}"
+                    conn = sqlite3.connect(DB_FILE)
+                    conn.execute(
+                        "UPDATE users SET gems = gems - 300, shirt_claimed = 1, shirt_details = ? WHERE username = ?",
+                        (details, user)
+                    )
+                    conn.commit()
+                    conn.close()
+                    st.rerun()
+    else:
+        gems_needed = 300 - user_gems
+        st.info(f"Keep going! You need **{gems_needed} more Gems** to unlock your Running Rivals shirt.")
