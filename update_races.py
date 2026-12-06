@@ -46,7 +46,7 @@ st.markdown("""
         color: #ffffff !important;
     }
 
-    /* ALL input boxes, number inputs, date inputs, and dropdowns (including internal wrappers) */
+    /* ALL input boxes, number inputs, date inputs, and dropdowns */
     input, select, textarea,
     [data-baseweb="input"], [data-baseweb="input"] > div,
     [data-baseweb="base-input"], [data-baseweb="base-input"] > div,
@@ -59,15 +59,21 @@ st.markdown("""
         border-color: #2563eb !important;
     }
 
-    /* Dropdown popup list & calendar popup */
+    /* Dropdown popup list & Calendar popup (fixes invisible calendar numbers) */
     [data-baseweb="popover"], [data-baseweb="popover"] div,
     [data-baseweb="menu"], [data-baseweb="menu"] li,
+    [data-baseweb="calendar"], [data-baseweb="calendar"] div,
+    [data-baseweb="calendar"] button, [data-baseweb="calendar"] select,
+    [role="grid"], [role="gridcell"], [role="columnheader"],
     ul[role="listbox"], ul[role="listbox"] li {
         background-color: #060f24 !important;
         color: #ffffff !important;
     }
-    ul[role="listbox"] li:hover {
-        background-color: #1e3a8a !important;
+    [data-baseweb="calendar"] [aria-selected="true"],
+    ul[role="listbox"] li:hover,
+    [data-baseweb="calendar"] button:hover {
+        background-color: #1d4ed8 !important;
+        color: #ffffff !important;
     }
 
     /* Stepper +/- buttons on number inputs */
