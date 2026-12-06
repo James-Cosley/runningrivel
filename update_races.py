@@ -10,100 +10,104 @@ import pandas as pd
 
 st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wide")
 
-# --- HIGH-CONTRAST DARK BLUE & BLACK THEME ---
+# --- ALL-BLACK BACKGROUND WITH BRIGHT WHITE TEXT THEME ---
 st.markdown("""
 <style>
-    .stApp {
-        background: linear-gradient(135deg, #040609 0%, #0a142e 100%);
+    /* Pure black background across main app, header, and containers */
+    .stApp, [data-testid="stHeader"], [data-testid="stAppViewContainer"] {
+        background: #000000 !important;
+        background-color: #000000 !important;
         color: #ffffff !important;
         font-size: 1.05rem;
     }
 
-    p, label, span, div, li, .stMarkdown, [data-testid="stCaptionContainer"] {
-        color: #f1f5f9 !important;
+    /* Pure white text for all paragraphs, labels, spans, headings, and captions */
+    p, label, span, div, li, h1, h2, h3, h4, .stMarkdown, [data-testid="stCaptionContainer"] {
+        color: #ffffff !important;
     }
 
     h1, h2, h3, h4 {
-        color: #7dd3fc !important;
         font-weight: 700 !important;
     }
 
+    /* Black sidebar with crisp white border */
     [data-testid="stSidebar"] {
-        background-color: #060b19 !important;
-        border-right: 1px solid #2563eb;
+        background-color: #000000 !important;
+        border-right: 1px solid #ffffff !important;
     }
     [data-testid="stSidebar"] * {
-        color: #f8fafc !important;
+        color: #ffffff !important;
     }
 
+    /* Current Tier box in sidebar */
     .tier-box {
         background-color: #000000 !important;
-        border: 1px solid #3b82f6 !important;
+        border: 2px solid #ffffff !important;
         border-radius: 8px;
         padding: 1rem;
         margin: 0.75rem 0 1rem 0;
         color: #ffffff !important;
     }
-    .tier-box strong {
-        color: #7dd3fc !important;
-    }
 
-    input, select, textarea, [data-baseweb="select"] > div {
-        background-color: #0f172a !important;
+    /* Black input boxes with white borders and white text */
+    input, select, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] > div {
+        background-color: #000000 !important;
         color: #ffffff !important;
-        border: 1px solid #3b82f6 !important;
+        border: 1px solid #ffffff !important;
         font-size: 1rem !important;
     }
 
+    /* Tabs */
+    button[data-baseweb="tab"] {
+        background-color: #000000 !important;
+    }
     button[data-baseweb="tab"] p {
-        color: #cbd5e1 !important;
+        color: #ffffff !important;
         font-size: 1.05rem !important;
         font-weight: 600 !important;
     }
     button[data-baseweb="tab"][aria-selected="true"] p {
-        color: #38bdf8 !important;
+        text-decoration: underline;
     }
 
+    /* Metrics */
     [data-testid="stMetricValue"] {
         color: #ffffff !important;
         font-size: 1.8rem !important;
         font-weight: 700 !important;
     }
     [data-testid="stMetricLabel"] p {
-        color: #93c5fd !important;
+        color: #ffffff !important;
         font-size: 1rem !important;
     }
 
+    /* Black buttons with white border and white text */
     .stButton > button, [data-testid="stFormSubmitButton"] > button {
-        background-color: #2563eb !important;
+        background-color: #000000 !important;
         color: #ffffff !important;
-        border: 1px solid #60a5fa !important;
-        font-weight: 600 !important;
+        border: 2px solid #ffffff !important;
+        font-weight: 700 !important;
         font-size: 1rem !important;
     }
     .stButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {
-        background-color: #1d4ed8 !important;
+        background-color: #1a1a1a !important;
     }
 
-    .card {
-        background-color: #11224d;
-        border: 1px solid #3b82f6;
+    /* Black cards, expanders, forms, and alerts */
+    .card, .rival-card {
+        background-color: #000000 !important;
+        background: #000000 !important;
+        border: 1px solid #ffffff !important;
         border-radius: 10px;
         padding: 1.2rem;
         margin-bottom: 1rem;
         color: #ffffff !important;
     }
-    .rival-card {
-        background: linear-gradient(145deg, #0f1e42 0%, #1a3370 100%);
-        border: 1px solid #60a5fa;
-        border-radius: 12px;
-        padding: 1.5rem;
-        color: #ffffff !important;
-    }
-    [data-testid="stExpander"] {
-        background-color: #0b1633 !important;
-        border: 1px solid #1d4ed8 !important;
+    [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stAlert"] {
+        background-color: #000000 !important;
+        border: 1px solid #ffffff !important;
         border-radius: 8px;
+        color: #ffffff !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -132,7 +136,6 @@ def init_db():
             week_id TEXT
         )
     """)
-    # Ensure full_name column exists if upgrading from older DB
     cols = [row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()]
     if "full_name" not in cols:
         c.execute("ALTER TABLE users ADD COLUMN full_name TEXT")
@@ -171,7 +174,6 @@ EVENT_MILES_MAP = {
 }
 
 def parse_time_to_minutes(time_str):
-    # Matches MM:SS.ss or HH:MM:SS
     parts = time_str.strip().split(":")
     try:
         if len(parts) == 2:
@@ -183,10 +185,6 @@ def parse_time_to_minutes(time_str):
     return None
 
 def search_athletic_net_race(athlete_name, chosen_race):
-    """
-    Searches public Athletic.net indexed pages for the athlete's name and chosen race,
-    extracting distance and finish time if found.
-    """
     query = f'site:athletic.net "{athlete_name}" "{chosen_race}"'
     search_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -195,13 +193,11 @@ def search_athletic_net_race(athlete_name, chosen_race):
     try:
         resp = requests.get(search_url, headers=headers, timeout=8)
         text = resp.text
-        # Strip HTML tags to inspect search snippets
         clean_text = re.sub(r"<[^>]+>", " ", text)
         clean_text = re.sub(r"\s+", " ", clean_text)
 
-        # Look for race times like 16:42.10 or 4:35.2 or 1:12:30 near the athlete/race text
         time_matches = re.findall(r"\b(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,2})?)\b", clean_text)
-        detected_miles = 3.107  # Default 5K if event label isn't explicit
+        detected_miles = 3.107
         detected_event = "5K"
 
         lower_combo = (chosen_race + " " + clean_text[:2000]).lower()
@@ -560,6 +556,6 @@ with tab4:
                     st.markdown(f"""
                     <div class="card">
                         <strong>🏅 {comp}</strong><br>
-                        <span style="color:#cbd5e1; font-size:0.9rem;">Tier {lg['tier']} Sanctioned Event • Rival Matching Active</span>
+                        <span style="color:#ffffff; font-size:0.9rem;">Tier {lg['tier']} Sanctioned Event • Rival Matching Active</span>
                     </div>
                     """, unsafe_allow_html=True)
