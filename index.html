@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RunningRivals.net | Race Tracker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>RUNNING<span>RIVALS</span>.NET</h1>
+      <p id="last-updated">Syncing race data...</p>
+    </header>
+
+    <div class="search-box">
+      <input type="text" id="runner-input" placeholder="Enter your full name (e.g., Alex Rivera)...">
+      <button onclick="searchRunner()">Find My Races</button>
+    </div>
+
+    <main>
+      <section>
+        <h2>Upcoming Races</h2>
+        <div id="upcoming-list" class="card-grid"></div>
+      </section>
+
+      <section>
+        <h2>Completed Races</h2>
+        <div id="completed-list" class="card-grid"></div>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
