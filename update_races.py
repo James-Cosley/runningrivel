@@ -1,104 +1,365 @@
 import streamlit as st
-from datetime import datetime
+import sqlite3
+import hashlib
+import random
+from datetime import datetime, timedelta
+import pandas as pd
 
-st.set_page_config(page_title="RunningRivals.net", layout="wide")
+st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wide")
 
-# Dark Blue & Black Theme CSS
+# --- DARK BLUE & BLACK THEME ---
 st.markdown("""
-    <style>
+<style>
     .stApp {
-        background: linear-gradient(135deg, #05070a 0%, #0b132b 100%);
+        background: linear-gradient(135deg, #040609 0%, #0a142e 100%);
         color: #f0f4f8;
     }
-    .race-card {
-        background-color: #111d3a;
-        border: 1px solid #1e3a8a;
+    [data-testid="stSidebar"] {
+        background-color: #060b19;
+        border-right: 1px solid #1e3a8a;
+    }
+    .card {
+        background-color: #0f1c3d;
+        border: 1px solid #1d4ed8;
         border-radius: 10px;
         padding: 1.2rem;
         margin-bottom: 1rem;
     }
-    h1, h2, h3 {
-        color: #3a86ff !important;
+    .rival-card {
+        background: linear-gradient(145deg, #0d1936 0%, #162856 100%);
+        border: 1px solid #3b82f6;
+        border-radius: 12px;
+        padding: 1.5rem;
     }
-    </style>
+    h1, h2, h3 {
+        color: #60a5fa !important;
+    }
+    .highlight {
+        color: #38bdf8;
+        font-weight: bold;
+    }
+</style>
 """, unsafe_allow_html=True)
 
-# Automatically refreshes the data cache every 10 minutes (600 seconds)
-@st.cache_data(ttl=600)
-def get_race_data():
-    # Connect your authorized race data source or AI parser here
-    return {
-        "last_updated": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
-        "races": [
-            {
-                "meet_name": "Metro Invitational",
-                "date": "2026-12-12",
-                "status": "upcoming",
-                "location": "Central Stadium",
-                "athletes": ["Alex Rivera", "Jordan Lee", "Sam Taylor"]
-            },
-            {
-                "meet_name": "Winter Track Classic",
-                "date": "2026-12-19",
-                "status": "upcoming",
-                "location": "Northside Track",
-                "athletes": ["Alex Rivera", "Casey Morgan"]
-            },
-            {
-                "meet_name": "Autumn Qualifier",
-                "date": "2026-11-28",
-                "status": "completed",
-                "location": "Valley High",
-                "results": [
-                    {"athlete": "Alex Rivera", "event": "1600m", "time": "4:28.14"},
-                    {"athlete": "Jordan Lee", "event": "1600m", "time": "4:31.02"}
-                ]
-            }
-        ]
-    }
+# --- DATABASE SETUP ---
+DB_FILE = "runningrivals.db"
 
-data = get_race_data()
+def init_db():
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            username TEXT PRIMARY KEY,
+            password_hash TEXT,
+            avg_pace REAL DEFAULT 7.5
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT,
+            run_date TEXT,
+            miles REAL,
+            minutes REAL,
+            race_name TEXT,
+            week_id TEXT
+        )
+    """)
+    conn.commit()
+    conn.close()
 
-st.title("RUNNINGRIVALS.NET")
-st.caption(f"Last synced: {data['last_updated']} (Auto-refreshes every 10 minutes)")
+init_db()
 
-runner_query = st.text_input("Enter your full name to filter races:", placeholder="e.g., Alex Rivera").strip().lower()
+def hash_pw(password):
+    return hashlib.sha256(password.encode()).hexdigest()
 
-col1, col2 = st.columns(2)
+def get_current_week_id():
+    # Resets every Monday (ISO calendar year + week number)
+    now = datetime.utcnow()
+    year, week, _ = now.isocalendar()
+    return f"{year}-W{week:02d}"
 
-with col1:
-    st.subheader("Upcoming Races")
-    upcoming_found = False
-    for race in data["races"]:
-        if race["status"] == "upcoming":
-            if not runner_query or any(runner_query in a.lower() for a in race["athletes"]):
-                upcoming_found = True
-                st.markdown(f"""
-                <div class="race-card">
-                    <h4>{race['meet_name']}</h4>
-                    <p><strong>Date:</strong> {race['date']}</p>
-                    <p><strong>Location:</strong> {race['location']}</p>
-                    <p><strong>Runners:</strong> {', '.join(race['athletes'])}</p>
-                </div>
-                """, unsafe_allow_html=True)
-    if not upcoming_found:
-        st.info("No upcoming races found for this runner.")
+def time_until_weekly_reset():
+    now = datetime.utcnow()
+    days_ahead = 7 - now.weekday()
+    next_monday = (now + timedelta(days=days_ahead)).replace(hour=0, minute=0, second=0, microsecond=0)
+    diff = next_monday - now
+    days = diff.days
+    hours = diff.seconds // 3600
+    return f"{days}d {hours}h"
 
-with col2:
-    st.subheader("Completed Races")
-    completed_found = False
-    for race in data["races"]:
-        if race["status"] == "completed":
-            matches = [r for r in race["results"] if not runner_query or runner_query in r["athlete"].lower()]
-            if matches:
-                completed_found = True
-                results_html = "".join([f"<p>{r['athlete']} ({r['event']}): <strong>{r['time']}</strong></p>" for r in matches])
-                st.markdown(f"""
-                <div class="race-card">
-                    <h4>{race['meet_name']}</h4>
-                    <p><strong>Date:</strong> {race['date']}</p>
-                    {results_html}
-                </div>
-                """, unsafe_allow_html=True)
-    if not completed_found:
-        st.info("No completed races found for this runner.")
+# --- 10 LEAGUES & COMPETITIONS DATA ---
+LEAGUES = [
+    {"tier": 1, "name": "League 1: Bronze Stride", "min_miles": 0, "competitions": ["Neighborhood 5K Dash", "Park Loop Time Trial", "Morning Mile Qualifier", "Weekend Fun Run"]},
+    {"tier": 2, "name": "League 2: Iron Pacer", "min_miles": 15, "competitions": ["City Bridge 5K", "Riverfront 8K", "Track 3200m Open", "Dawn Patrol Sprint"]},
+    {"tier": 3, "name": "League 3: Steel Sprinter", "min_miles": 35, "competitions": ["County 10K Challenge", "Harbor Half-Mile Relay", "Twilight Track Classic", "Hill Climb Invitational"]},
+    {"tier": 4, "name": "League 4: Cobalt Endurance", "min_miles": 65, "competitions": ["Metro 10K Championship", "Lakeside 15K", "Mid-Season Mile Showdown", "Endurance Gauntlet"]},
+    {"tier": 5, "name": "League 5: Sapphire Tempo", "min_miles": 100, "competitions": ["State Qualifier 5K", "Valley Half-Marathon", "Tempo Track Series", "Coastal 12K"]},
+    {"tier": 6, "name": "League 6: Obsidian Vanguard", "min_miles": 150, "competitions": ["Regional 10K Finals", "Summit Trail 15K", "Night Owl 5000m", "Capital City Half"]},
+    {"tier": 7, "name": "League 7: Titanium Elite", "min_miles": 220, "competitions": ["National Qualifier 5K", "Grand Canyon 20K", "Premier Track Invitational", "Speedway 10-Miler"]},
+    {"tier": 8, "name": "League 8: Diamond Velocity", "min_miles": 300, "competitions": ["Pro-Am 10,000m", "Alpine Ridge Half", "Diamond Mile Finals", "Continental 15K"]},
+    {"tier": 9, "name": "League 9: Mythic Marathoner", "min_miles": 400, "competitions": ["World Trial 5000m", "Oceanic Marathon Qualifier", "Legends Track Classic", "Ultra-Pace 25K"]},
+    {"tier": 10, "name": "League 10: Apex Olympus", "min_miles": 550, "competitions": ["Apex World Championship 10K", "Olympus Marathon", "Golden Spike Mile", "Titan 50K Finale"]}
+]
+
+# --- GENERATE 29 MATCHED PEERS + USER = 30 RUNNERS ---
+FIRST_NAMES = ["Alex", "Jordan", "Taylor", "Casey", "Morgan", "Riley", "Cameron", "Avery", "Quinn", "Skyler",
+               "Dakota", "Reese", "Hayden", "Parker", "Rowan", "Sawyer", "Emerson", "Finley", "Blake", "Charlie",
+               "Drew", "Eden", "Frankie", "Gray", "Harper", "Indigo", "Jules", "Kai", "Logan"]
+LAST_NAMES = ["Rivera", "Lee", "Brooks", "Hayes", "Vance", "Cross", "Mercer", "Bennett", "cole", "Reed",
+              "Sloan", "Tate", "Ward", "Price", "Foster", "Griffin", "Keller", "Lawson", "Maddox", "Nash",
+              "Owens", "Pierce", "Quinn", "Ross", "Steele", "Thorne", "Vaughn", "Walsh", "Zane"]
+
+def generate_30_person_leaderboard(username, user_weekly_miles, user_avg_pace):
+    week_id = get_current_week_id()
+    # Deterministic seed per user + week so the 29 rivals stay consistent all week, then reset next week
+    rng = random.Random(f"{username}_{week_id}")
+    
+    entries = [{
+        "Runner": f"{username} (You)",
+        "Weekly Miles": round(user_weekly_miles, 2),
+        "Avg Pace (min/mi)": round(user_avg_pace, 2),
+        "5K Est. Time": format_seconds(int(user_avg_pace * 3.10686 * 60)),
+        "is_user": True
+    }]
+
+    for i in range(29):
+        r_name = f"{FIRST_NAMES[i]} {LAST_NAMES[i].capitalize()}"
+        # Match pace within +/- 0.45 min/mile of the user's pace
+        peer_pace = max(4.5, user_avg_pace + rng.uniform(-0.45, 0.45))
+        # Simulate weekly miles that reset each week
+        day_of_week = datetime.utcnow().weekday() + 1
+        peer_miles = round(rng.uniform(1.5, 6.5) * day_of_week, 2)
+        entries.append({
+            "Runner": r_name,
+            "Weekly Miles": peer_miles,
+            "Avg Pace (min/mi)": round(peer_pace, 2),
+            "5K Est. Time": format_seconds(int(peer_pace * 3.10686 * 60)),
+            "is_user": False
+        })
+
+    df = pd.DataFrame(entries)
+    df = df.sort_values(by=["Weekly Miles", "Avg Pace (min/mi)"], ascending=[False, True]).reset_index(drop=True)
+    df.index += 1
+    df.index.name = "Rank"
+    return df
+
+def format_seconds(total_sec):
+    mins = total_sec // 60
+    secs = total_sec % 60
+    return f"{mins}:{secs:02d}"
+
+# --- SESSION STATE ---
+if "logged_in_user" not in st.session_state:
+    st.session_state.logged_in_user = None
+if "selected_rival" not in st.session_state:
+    st.session_state.selected_rival = None
+
+# --- AUTHENTICATION VIEW ---
+if not st.session_state.logged_in_user:
+    st.title("🏃 RUNNINGRIVALS.NET")
+    st.caption("Sign in to log miles, climb the 10 leagues, and battle matched rivals.")
+    
+    tab_login, tab_signup = st.tabs(["Sign In", "Create Account"])
+    
+    with tab_login:
+        with st.form("login_form"):
+            u_in = st.text_input("Username")
+            p_in = st.text_input("Password", type="password")
+            if st.form_submit_button("Sign In"):
+                conn = sqlite3.connect(DB_FILE)
+                c = conn.cursor()
+                c.execute("SELECT password_hash FROM users WHERE username = ?", (u_in.strip(),))
+                row = c.fetchone()
+                conn.close()
+                if row and row[0] == hash_pw(p_in):
+                    st.session_state.logged_in_user = u_in.strip()
+                    st.rerun()
+                else:
+                    st.error("Invalid username or password.")
+
+    with tab_signup:
+        with st.form("signup_form"):
+            new_u = st.text_input("Choose Username")
+            new_p = st.text_input("Choose Password", type="password")
+            start_pace = st.number_input("Your Typical Mile Pace (minutes per mile, e.g., 7.5 = 7:30/mi)", min_value=4.0, max_value=18.0, value=7.5, step=0.1)
+            if st.form_submit_button("Create Account"):
+                if not new_u.strip() or not new_p:
+                    st.warning("Please enter both a username and password.")
+                else:
+                    try:
+                        conn = sqlite3.connect(DB_FILE)
+                        c = conn.cursor()
+                        c.execute("INSERT INTO users (username, password_hash, avg_pace) VALUES (?, ?, ?)",
+                                  (new_u.strip(), hash_pw(new_p), start_pace))
+                        conn.commit()
+                        conn.close()
+                        st.session_state.logged_in_user = new_u.strip()
+                        st.rerun()
+                    except sqlite3.IntegrityError:
+                        st.error("Username already taken.")
+    st.stop()
+
+# --- LOAD LOGGED-IN USER DATA ---
+user = st.session_state.logged_in_user
+current_week = get_current_week_id()
+
+conn = sqlite3.connect(DB_FILE)
+runs_df = pd.read_sql_query("SELECT * FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC", conn, params=(user,))
+user_row = conn.execute("SELECT avg_pace FROM users WHERE username = ?", (user,)).fetchone()
+conn.close()
+
+base_pace = user_row[0] if user_row else 7.5
+total_miles = runs_df["miles"].sum() if not runs_df.empty else 0.0
+weekly_miles = runs_df[runs_df["week_id"] == current_week]["miles"].sum() if not runs_df.empty else 0.0
+
+if not runs_df.empty and runs_df["miles"].sum() > 0:
+    avg_pace = runs_df["minutes"].sum() / runs_df["miles"].sum()
+else:
+    avg_pace = base_pace
+
+# Determine current league based on total miles
+current_league = LEAGUES[0]
+for lg in LEAGUES:
+    if total_miles >= lg["min_miles"]:
+        current_league = lg
+
+# --- SIDEBAR ---
+with st.sidebar:
+    st.header(f"Runner: {user}")
+    st.metric("Total Career Miles", f"{total_miles:.1f} mi")
+    st.metric("This Week's Miles", f"{weekly_miles:.1f} mi")
+    st.metric("Average Pace", f"{avg_pace:.2f} min/mi")
+    st.info(f"**Current Tier:**\n{current_league['name']}")
+    if st.button("Sign Out"):
+        st.session_state.logged_in_user = None
+        st.session_state.selected_rival = None
+        st.rerun()
+
+# --- MAIN APP TABS ---
+st.title("🏃 RUNNINGRIVALS.NET")
+tab1, tab2, tab3, tab4 = st.tabs([
+    "📝 Log Run & History",
+    "🏆 Weekly Leaderboard (Top 30)",
+    "⚔️ AI Rival Matchup",
+    "🏟️ 10 Leagues & Competitions"
+])
+
+# === TAB 1: LOG RUNS & PRIOR RUNS ===
+with tab1:
+    st.subheader("Log a Completed Run")
+    with st.form("log_run_form", clear_on_submit=True):
+        c1, c2, c3, c4 = st.columns(4)
+        r_date = c1.date_input("Date", value=datetime.today())
+        r_miles = c2.number_input("Miles Run", min_value=0.1, max_value=100.0, value=3.1, step=0.1)
+        r_mins = c3.number_input("Total Time (Minutes)", min_value=1.0, max_value=1000.0, value=24.0, step=0.5)
+        r_race = c4.text_input("Competition / Label", value="Training Run")
+        
+        if st.form_submit_button("Save Run"):
+            wk = f"{r_date.isocalendar()[0]}-W{r_date.isocalendar()[1]:02d}"
+            conn = sqlite3.connect(DB_FILE)
+            conn.execute(
+                "INSERT INTO runs (username, run_date, miles, minutes, race_name, week_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (user, str(r_date), r_miles, r_mins, r_race, wk)
+            )
+            conn.commit()
+            conn.close()
+            st.success(f"Logged {r_miles} miles in {r_mins} mins!")
+            st.rerun()
+
+    st.subheader("Your Prior Runs")
+    if runs_df.empty:
+        st.info("No runs logged yet. Log your first run above to start climbing the leaderboard!")
+    else:
+        display_runs = runs_df[["run_date", "race_name", "miles", "minutes"]].copy()
+        display_runs["Pace (min/mi)"] = (display_runs["minutes"] / display_runs["miles"]).round(2)
+        display_runs.columns = ["Date", "Competition / Event", "Miles", "Minutes", "Pace (min/mi)"]
+        st.dataframe(display_runs, use_container_width=True, hide_index=True)
+
+# === TAB 2: WEEKLY 30-PERSON LEADERBOARD ===
+with tab2:
+    col_a, col_b = st.columns([3, 1])
+    with col_a:
+        st.subheader(f"Weekly Skill-Matched Leaderboard ({current_week})")
+        st.caption(f"Matched with 29 runners near your **{avg_pace:.2f} min/mi** pace.")
+    with col_b:
+        st.warning(f"⏳ Resets in: **{time_until_weekly_reset()}**")
+
+    lb_df = generate_30_person_leaderboard(user, weekly_miles, avg_pace)
+    st.dataframe(
+        lb_df[["Runner", "Weekly Miles", "Avg Pace (min/mi)", "5K Est. Time"]],
+        use_container_width=True
+    )
+
+# === TAB 3: RIVAL SELECTOR & COMPARISON ===
+with tab3:
+    st.subheader("Next Race Rival Selector & Head-to-Head")
+    lb_df = generate_30_person_leaderboard(user, weekly_miles, avg_pace)
+    peers_only = lb_df[lb_df["is_user"] == False].reset_index(drop=True)
+
+    c_pick, c_ai = st.columns(2)
+    with c_pick:
+        chosen_name = st.selectbox("Choose a Rival Manually:", peers_only["Runner"].tolist())
+        if st.button("Set Selected Rival"):
+            st.session_state.selected_rival = chosen_name
+
+    with c_ai:
+        st.write("Let AI pick your closest statistical rival for your next race:")
+        if st.button("🤖 AI Pick Best Rival"):
+            # AI finds the peer with the smallest combined difference in pace and weekly volume
+            peers_only["diff_score"] = (peers_only["Avg Pace (min/mi)"] - avg_pace).abs() * 10 + (peers_only["Weekly Miles"] - weekly_miles).abs()
+            best_match = peers_only.sort_values("diff_score").iloc[0]["Runner"]
+            st.session_state.selected_rival = best_match
+
+    rival_name = st.session_state.selected_rival or peers_only.iloc[0]["Runner"]
+    rival_row = peers_only[peers_only["Runner"] == rival_name].iloc[0]
+
+    st.markdown(f"""
+    <div class="rival-card">
+        <h3>⚔️ Head-to-Head: {user} vs. {rival_row['Runner']}</h3>
+    </div>
+    """, unsafe_allow_html=True)
+
+    m1, m2, m3 = st.columns(3)
+    pace_diff = round(avg_pace - rival_row["Avg Pace (min/mi)"], 2)
+    miles_diff = round(weekly_miles - rival_row["Weekly Miles"], 2)
+    user_5k_sec = int(avg_pace * 3.10686 * 60)
+    rival_5k_sec = int(rival_row["Avg Pace (min/mi)"] * 3.10686 * 60)
+    time_diff_sec = user_5k_sec - rival_5k_sec
+
+    m1.metric(
+        "Average Pace (min/mi)",
+        f"{avg_pace:.2f} vs {rival_row['Avg Pace (min/mi)']:.2f}",
+        delta=f"{-pace_diff:+.2f} min/mi faster" if pace_diff < 0 else f"{pace_diff:+.2f} min/mi slower",
+        delta_color="normal" if pace_diff <= 0 else "inverse"
+    )
+    m2.metric(
+        "Weekly Volume (Miles)",
+        f"{weekly_miles:.1f} vs {rival_row['Weekly Miles']:.1f}",
+        delta=f"{miles_diff:+.1f} mi"
+    )
+    m3.metric(
+        "Projected 5K Race Time",
+        f"{format_seconds(user_5k_sec)} vs {rival_row['5K Est. Time']}",
+        delta=f"{abs(time_diff_sec)}s {'ahead' if time_diff_sec <= 0 else 'behind'}",
+        delta_color="normal" if time_diff_sec <= 0 else "inverse"
+    )
+
+# === TAB 4: 10 LEAGUES & COMPETITIONS ===
+with tab4:
+    st.subheader("10 Competitive Leagues & Events")
+    st.caption(f"You currently have **{total_miles:.1f} career miles** and are competing in **{current_league['name']}**.")
+
+    for lg in LEAGUES:
+        unlocked = total_miles >= lg["min_miles"]
+        status_badge = "✅ UNLOCKED" if unlocked else f"🔒 Requires {lg['min_miles']} Total Miles"
+        with st.expander(f"{lg['name']} — {status_badge}", expanded=(lg["tier"] == current_league["tier"])):
+            cols = st.columns(2)
+            for idx, comp in enumerate(lg["competitions"]):
+                with cols[idx % 2]:
+                    st.markdown(f"""
+                    <div class="card">
+                        <strong>🏅 {comp}</strong><br>
+                        <span style="color:#94a3b8; font-size:0.85rem;">Tier {lg['tier']} Sanctioned Event • Rival Matching Active</span>
+                    </div>
+                    """, unsafe_allow_html=True)
