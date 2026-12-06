@@ -10,19 +10,19 @@ import pandas as pd
 
 st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wide")
 
-# --- ALL-BLACK BACKGROUND WITH BRIGHT WHITE TEXT THEME ---
+# --- BLACK & DARK-BLUE BOXES WITH BRIGHT WHITE TEXT ---
 st.markdown("""
 <style>
-    /* Pure black background across main app, header, and containers */
-    .stApp, [data-testid="stHeader"], [data-testid="stAppViewContainer"] {
-        background: #000000 !important;
-        background-color: #000000 !important;
+    /* Main app & header background */
+    .stApp, [data-testid="stHeader"], [data-testid="stAppViewContainer"], .main {
+        background: linear-gradient(135deg, #000000 0%, #050d21 100%) !important;
         color: #ffffff !important;
         font-size: 1.05rem;
     }
 
-    /* Pure white text for all paragraphs, labels, spans, headings, and captions */
-    p, label, span, div, li, h1, h2, h3, h4, .stMarkdown, [data-testid="stCaptionContainer"] {
+    /* Force ALL text elements to bright white */
+    p, label, span, div, li, h1, h2, h3, h4, small, strong, em,
+    .stMarkdown, [data-testid="stCaptionContainer"], [data-testid="stText"] {
         color: #ffffff !important;
     }
 
@@ -30,83 +30,118 @@ st.markdown("""
         font-weight: 700 !important;
     }
 
-    /* Black sidebar with crisp white border */
-    [data-testid="stSidebar"] {
-        background-color: #000000 !important;
-        border-right: 1px solid #ffffff !important;
-    }
-    [data-testid="stSidebar"] * {
-        color: #ffffff !important;
+    /* Sidebar */
+    [data-testid="stSidebar"], [data-testid="stSidebar"] > div {
+        background: linear-gradient(180deg, #000000 0%, #07122b 100%) !important;
+        border-right: 1px solid #1d4ed8 !important;
     }
 
     /* Current Tier box in sidebar */
     .tier-box {
-        background-color: #000000 !important;
-        border: 2px solid #ffffff !important;
+        background: linear-gradient(135deg, #000000 0%, #0a193d 100%) !important;
+        border: 1px solid #3b82f6 !important;
         border-radius: 8px;
         padding: 1rem;
         margin: 0.75rem 0 1rem 0;
         color: #ffffff !important;
     }
 
-    /* Black input boxes with white borders and white text */
-    input, select, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] > div {
-        background-color: #000000 !important;
+    /* ALL input boxes, number inputs, date inputs, and dropdowns (including internal wrappers) */
+    input, select, textarea,
+    [data-baseweb="input"], [data-baseweb="input"] > div,
+    [data-baseweb="base-input"], [data-baseweb="base-input"] > div,
+    [data-baseweb="select"], [data-baseweb="select"] > div,
+    [data-testid="stNumberInput"] div,
+    [data-testid="stTextInput"] div,
+    [data-testid="stDateInput"] div {
+        background-color: #060f24 !important;
         color: #ffffff !important;
-        border: 1px solid #ffffff !important;
-        font-size: 1rem !important;
+        border-color: #2563eb !important;
+    }
+
+    /* Dropdown popup list & calendar popup */
+    [data-baseweb="popover"], [data-baseweb="popover"] div,
+    [data-baseweb="menu"], [data-baseweb="menu"] li,
+    ul[role="listbox"], ul[role="listbox"] li {
+        background-color: #060f24 !important;
+        color: #ffffff !important;
+    }
+    ul[role="listbox"] li:hover {
+        background-color: #1e3a8a !important;
+    }
+
+    /* Stepper +/- buttons on number inputs */
+    [data-testid="stNumberInput"] button {
+        background-color: #0a193d !important;
+        color: #ffffff !important;
+        border-color: #2563eb !important;
     }
 
     /* Tabs */
     button[data-baseweb="tab"] {
-        background-color: #000000 !important;
+        background-color: #050b1a !important;
+        border-radius: 6px 6px 0 0;
     }
     button[data-baseweb="tab"] p {
         color: #ffffff !important;
         font-size: 1.05rem !important;
         font-weight: 600 !important;
     }
-    button[data-baseweb="tab"][aria-selected="true"] p {
-        text-decoration: underline;
+    button[data-baseweb="tab"][aria-selected="true"] {
+        background-color: #0d214f !important;
+        border-bottom: 2px solid #60a5fa !important;
     }
 
     /* Metrics */
+    [data-testid="stMetric"] {
+        background: linear-gradient(135deg, #030712 0%, #0a193d 100%) !important;
+        border: 1px solid #1d4ed8 !important;
+        border-radius: 8px;
+        padding: 0.75rem 1rem;
+    }
     [data-testid="stMetricValue"] {
         color: #ffffff !important;
-        font-size: 1.8rem !important;
+        font-size: 1.75rem !important;
         font-weight: 700 !important;
     }
     [data-testid="stMetricLabel"] p {
-        color: #ffffff !important;
-        font-size: 1rem !important;
+        color: #93c5fd !important;
+        font-size: 0.95rem !important;
     }
 
-    /* Black buttons with white border and white text */
+    /* All Buttons */
     .stButton > button, [data-testid="stFormSubmitButton"] > button {
-        background-color: #000000 !important;
+        background: linear-gradient(135deg, #050b1a 0%, #102a63 100%) !important;
         color: #ffffff !important;
-        border: 2px solid #ffffff !important;
+        border: 1px solid #3b82f6 !important;
         font-weight: 700 !important;
         font-size: 1rem !important;
     }
     .stButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {
-        background-color: #1a1a1a !important;
+        background: linear-gradient(135deg, #0a193d 0%, #1d4ed8 100%) !important;
+        border-color: #93c5fd !important;
     }
 
-    /* Black cards, expanders, forms, and alerts */
+    /* Custom Cards */
     .card, .rival-card {
-        background-color: #000000 !important;
-        background: #000000 !important;
-        border: 1px solid #ffffff !important;
+        background: linear-gradient(135deg, #030712 0%, #0b1d45 100%) !important;
+        border: 1px solid #2563eb !important;
         border-radius: 10px;
         padding: 1.2rem;
         margin-bottom: 1rem;
         color: #ffffff !important;
     }
-    [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stAlert"] {
-        background-color: #000000 !important;
-        border: 1px solid #ffffff !important;
-        border-radius: 8px;
+
+    /* Forms, Expanders, and Info/Warning/Success Alert Boxes */
+    [data-testid="stForm"],
+    [data-testid="stExpander"],
+    [data-testid="stExpander"] > details,
+    [data-testid="stExpander"] summary,
+    [data-testid="stAlert"],
+    [data-testid="stAlert"] > div {
+        background: linear-gradient(135deg, #030712 0%, #091738 100%) !important;
+        border: 1px solid #2563eb !important;
+        border-radius: 8px !important;
         color: #ffffff !important;
     }
 </style>
