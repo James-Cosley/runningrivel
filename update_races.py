@@ -37,6 +37,19 @@ st.markdown("""
         color: #f8fafc !important;
     }
 
+    /* Current Tier black box in sidebar */
+    .tier-box {
+        background-color: #000000 !important;
+        border: 1px solid #3b82f6 !important;
+        border-radius: 8px;
+        padding: 1rem;
+        margin: 0.75rem 0 1rem 0;
+        color: #ffffff !important;
+    }
+    .tier-box strong {
+        color: #7dd3fc !important;
+    }
+
     /* Input boxes (text, number, date, dropdowns) */
     input, select, textarea, [data-baseweb="select"] > div {
         background-color: #0f172a !important;
@@ -135,7 +148,6 @@ def hash_pw(password):
     return hashlib.sha256(password.encode()).hexdigest()
 
 def get_current_week_id():
-    # Resets every Monday (ISO calendar year + week number)
     now = datetime.utcnow()
     year, week, _ = now.isocalendar()
     return f"{year}-W{week:02d}"
@@ -287,7 +299,12 @@ with st.sidebar:
     st.metric("Total Career Miles", f"{total_miles:.1f} mi")
     st.metric("This Week's Miles", f"{weekly_miles:.1f} mi")
     st.metric("Average Pace", f"{avg_pace:.2f} min/mi")
-    st.info(f"**Current Tier:**\n{current_league['name']}")
+    st.markdown(f"""
+    <div class="tier-box">
+        <strong>Current Tier:</strong><br>
+        {current_league['name']}
+    </div>
+    """, unsafe_allow_html=True)
     if st.button("Sign Out"):
         st.session_state.logged_in_user = None
         st.session_state.selected_rival = None
