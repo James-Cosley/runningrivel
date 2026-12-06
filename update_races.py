@@ -7,36 +7,97 @@ import pandas as pd
 
 st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wide")
 
-# --- DARK BLUE & BLACK THEME ---
+# --- HIGH-CONTRAST DARK BLUE & BLACK THEME ---
 st.markdown("""
 <style>
+    /* Main app background and default bright white text */
     .stApp {
         background: linear-gradient(135deg, #040609 0%, #0a142e 100%);
-        color: #f0f4f8;
+        color: #ffffff !important;
+        font-size: 1.05rem;
     }
+
+    /* Force all paragraph, label, span, and markdown text to bright white/light gray */
+    p, label, span, div, li, .stMarkdown, [data-testid="stCaptionContainer"] {
+        color: #f1f5f9 !important;
+    }
+
+    /* Headings in bright, readable sky blue */
+    h1, h2, h3, h4 {
+        color: #7dd3fc !important;
+        font-weight: 700 !important;
+    }
+
+    /* Sidebar background & text */
     [data-testid="stSidebar"] {
-        background-color: #060b19;
-        border-right: 1px solid #1e3a8a;
+        background-color: #060b19 !important;
+        border-right: 1px solid #2563eb;
     }
+    [data-testid="stSidebar"] * {
+        color: #f8fafc !important;
+    }
+
+    /* Input boxes (text, number, date, dropdowns) */
+    input, select, textarea, [data-baseweb="select"] > div {
+        background-color: #0f172a !important;
+        color: #ffffff !important;
+        border: 1px solid #3b82f6 !important;
+        font-size: 1rem !important;
+    }
+
+    /* Tabs */
+    button[data-baseweb="tab"] p {
+        color: #cbd5e1 !important;
+        font-size: 1.05rem !important;
+        font-weight: 600 !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] p {
+        color: #38bdf8 !important;
+    }
+
+    /* Metrics (sidebar & head-to-head) */
+    [data-testid="stMetricValue"] {
+        color: #ffffff !important;
+        font-size: 1.8rem !important;
+        font-weight: 700 !important;
+    }
+    [data-testid="stMetricLabel"] p {
+        color: #93c5fd !important;
+        font-size: 1rem !important;
+    }
+
+    /* Buttons */
+    .stButton > button, [data-testid="stFormSubmitButton"] > button {
+        background-color: #2563eb !important;
+        color: #ffffff !important;
+        border: 1px solid #60a5fa !important;
+        font-weight: 600 !important;
+        font-size: 1rem !important;
+    }
+    .stButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {
+        background-color: #1d4ed8 !important;
+    }
+
+    /* Cards & Expanders */
     .card {
-        background-color: #0f1c3d;
-        border: 1px solid #1d4ed8;
+        background-color: #11224d;
+        border: 1px solid #3b82f6;
         border-radius: 10px;
         padding: 1.2rem;
         margin-bottom: 1rem;
+        color: #ffffff !important;
     }
     .rival-card {
-        background: linear-gradient(145deg, #0d1936 0%, #162856 100%);
-        border: 1px solid #3b82f6;
+        background: linear-gradient(145deg, #0f1e42 0%, #1a3370 100%);
+        border: 1px solid #60a5fa;
         border-radius: 12px;
         padding: 1.5rem;
+        color: #ffffff !important;
     }
-    h1, h2, h3 {
-        color: #60a5fa !important;
-    }
-    .highlight {
-        color: #38bdf8;
-        font-weight: bold;
+    [data-testid="stExpander"] {
+        background-color: #0b1633 !important;
+        border: 1px solid #1d4ed8 !important;
+        border-radius: 8px;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -106,13 +167,17 @@ LEAGUES = [
 FIRST_NAMES = ["Alex", "Jordan", "Taylor", "Casey", "Morgan", "Riley", "Cameron", "Avery", "Quinn", "Skyler",
                "Dakota", "Reese", "Hayden", "Parker", "Rowan", "Sawyer", "Emerson", "Finley", "Blake", "Charlie",
                "Drew", "Eden", "Frankie", "Gray", "Harper", "Indigo", "Jules", "Kai", "Logan"]
-LAST_NAMES = ["Rivera", "Lee", "Brooks", "Hayes", "Vance", "Cross", "Mercer", "Bennett", "cole", "Reed",
+LAST_NAMES = ["Rivera", "Lee", "Brooks", "Hayes", "Vance", "Cross", "Mercer", "Bennett", "Cole", "Reed",
               "Sloan", "Tate", "Ward", "Price", "Foster", "Griffin", "Keller", "Lawson", "Maddox", "Nash",
               "Owens", "Pierce", "Quinn", "Ross", "Steele", "Thorne", "Vaughn", "Walsh", "Zane"]
 
+def format_seconds(total_sec):
+    mins = total_sec // 60
+    secs = total_sec % 60
+    return f"{mins}:{secs:02d}"
+
 def generate_30_person_leaderboard(username, user_weekly_miles, user_avg_pace):
     week_id = get_current_week_id()
-    # Deterministic seed per user + week so the 29 rivals stay consistent all week, then reset next week
     rng = random.Random(f"{username}_{week_id}")
     
     entries = [{
@@ -125,9 +190,7 @@ def generate_30_person_leaderboard(username, user_weekly_miles, user_avg_pace):
 
     for i in range(29):
         r_name = f"{FIRST_NAMES[i]} {LAST_NAMES[i].capitalize()}"
-        # Match pace within +/- 0.45 min/mile of the user's pace
         peer_pace = max(4.5, user_avg_pace + rng.uniform(-0.45, 0.45))
-        # Simulate weekly miles that reset each week
         day_of_week = datetime.utcnow().weekday() + 1
         peer_miles = round(rng.uniform(1.5, 6.5) * day_of_week, 2)
         entries.append({
@@ -143,11 +206,6 @@ def generate_30_person_leaderboard(username, user_weekly_miles, user_avg_pace):
     df.index += 1
     df.index.name = "Rank"
     return df
-
-def format_seconds(total_sec):
-    mins = total_sec // 60
-    secs = total_sec % 60
-    return f"{mins}:{secs:02d}"
 
 # --- SESSION STATE ---
 if "logged_in_user" not in st.session_state:
@@ -218,7 +276,6 @@ if not runs_df.empty and runs_df["miles"].sum() > 0:
 else:
     avg_pace = base_pace
 
-# Determine current league based on total miles
 current_league = LEAGUES[0]
 for lg in LEAGUES:
     if total_miles >= lg["min_miles"]:
@@ -306,7 +363,6 @@ with tab3:
     with c_ai:
         st.write("Let AI pick your closest statistical rival for your next race:")
         if st.button("🤖 AI Pick Best Rival"):
-            # AI finds the peer with the smallest combined difference in pace and weekly volume
             peers_only["diff_score"] = (peers_only["Avg Pace (min/mi)"] - avg_pace).abs() * 10 + (peers_only["Weekly Miles"] - weekly_miles).abs()
             best_match = peers_only.sort_values("diff_score").iloc[0]["Runner"]
             st.session_state.selected_rival = best_match
@@ -360,6 +416,6 @@ with tab4:
                     st.markdown(f"""
                     <div class="card">
                         <strong>🏅 {comp}</strong><br>
-                        <span style="color:#94a3b8; font-size:0.85rem;">Tier {lg['tier']} Sanctioned Event • Rival Matching Active</span>
+                        <span style="color:#cbd5e1; font-size:0.9rem;">Tier {lg['tier']} Sanctioned Event • Rival Matching Active</span>
                     </div>
                     """, unsafe_allow_html=True)
