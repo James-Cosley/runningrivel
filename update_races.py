@@ -45,20 +45,13 @@ st.markdown("""
         font-weight: 700 !important;
     }
 
-    /* Hero Banner on Front Page */
-    .hero-box {
-        background: linear-gradient(135deg, #02050c 0%, #0b1e48 100%) !important;
-        border: 2px solid #3b82f6 !important;
-        border-radius: 14px;
-        padding: 2rem 1.5rem;
-        margin-bottom: 1.5rem;
-        text-align: center;
-    }
-    .hero-title {
-        font-size: 3.2rem !important;
+    /* Big Opening Title */
+    .big-main-title {
+        font-size: 4rem !important;
         font-weight: 900 !important;
-        letter-spacing: 4px;
-        margin: 0.5rem 0 0 0 !important;
+        letter-spacing: 5px;
+        text-align: center;
+        margin: 0.5rem 0 1.5rem 0 !important;
         color: #ffffff !important;
     }
 
@@ -188,39 +181,6 @@ st.markdown("""
     }
 </style>
 """, unsafe_allow_html=True)
-
-# --- CUSTOM SVG: TWO RUNNERS FORMING THE LETTERS "RR" ---
-RR_RUNNERS_SVG = """
-<svg width="240" height="125" viewBox="0 0 240 125" xmlns="http://www.w3.org/2000/svg">
-  <!-- Speed lines behind runners -->
-  <line x1="10" y1="45" x2="38" y2="45" stroke="#3b82f6" stroke-width="3" stroke-linecap="round"/>
-  <line x1="4" y1="65" x2="32" y2="65" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"/>
-  <line x1="14" y1="85" x2="40" y2="85" stroke="#3b82f6" stroke-width="3" stroke-linecap="round"/>
-
-  <!-- FIRST RUNNER forming the first 'R' -->
-  <!-- Head -->
-  <circle cx="72" cy="22" r="10" fill="#ffffff"/>
-  <!-- Spine (vertical stem of R) + Upper Loop (arm tucked forward) -->
-  <path d="M 65 36 L 56 105 M 65 38 C 96 34, 98 62, 62 66 L 94 105"
-        fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Forward lead knee & trailing stride -->
-  <path d="M 60 72 L 42 94 L 30 90"
-        fill="none" stroke="#60a5fa" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- SECOND RUNNER running right next to them forming the second 'R' -->
-  <!-- Head -->
-  <circle cx="152" cy="22" r="10" fill="#60a5fa"/>
-  <!-- Spine (vertical stem of R) + Upper Loop + Kick Leg (diagonal leg of R) -->
-  <path d="M 145 36 L 136 105 M 145 38 C 176 34, 178 62, 142 66 L 174 105"
-        fill="none" stroke="#60a5fa" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Forward lead knee & trailing stride -->
-  <path d="M 140 72 L 122 94 L 110 90"
-        fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- Track lane line beneath both runners -->
-  <line x1="25" y1="114" x2="215" y2="114" stroke="#3b82f6" stroke-width="4" stroke-linecap="round"/>
-</svg>
-"""
 
 # --- DATABASE SETUP ---
 DB_FILE = "runningrivals.db"
@@ -473,7 +433,6 @@ def get_rival_candidates(current_username, current_full_name):
 
     candidates = []
 
-    # 1. Other registered users on RunningRivals.net
     for _, u_row in users_df.iterrows():
         uname = u_row["username"]
         if uname == current_username:
@@ -493,7 +452,6 @@ def get_rival_candidates(current_username, current_full_name):
                 "5K Est. Time": est_5k
             })
 
-    # 2. Runners from 2026 Athletic.net Race Leaderboard
     for _, r_row in races_2026.iterrows():
         ath = r_row["athlete_name"]
         if ath.lower() == current_full_name.lower() or ath.lower() == current_username.lower():
@@ -521,13 +479,7 @@ def go_to_page(page_name):
 
 # --- AUTHENTICATION VIEW ---
 if not st.session_state.logged_in_user:
-    st.markdown(f"""
-    <div class="hero-box">
-        {RR_RUNNERS_SVG}
-        <div class="hero-title">RUNNING RIVALS</div>
-        <p>Track your streak, log runs, battle pace-matched rivals, and earn Gems toward a Running Rivals shirt.</p>
-    </div>
-    """, unsafe_allow_html=True)
+    st.markdown('<div class="big-main-title">RUNNING RIVALS</div>', unsafe_allow_html=True)
     
     tab_login, tab_signup = st.tabs(["Sign In", "Create Account"])
     
@@ -641,16 +593,10 @@ with st.sidebar:
 page = st.session_state.active_page
 
 # ==============================================================================
-# PAGE 1: FRONT PAGE (BIG "RUNNING RIVALS" + RR TWO-RUNNERS LOGO + WIDGETS)
+# PAGE 1: FRONT PAGE (BIG "RUNNING RIVALS" + WIDGETS)
 # ==============================================================================
 if page == "🏠 Front Page":
-    st.markdown(f"""
-    <div class="hero-box">
-        {RR_RUNNERS_SVG}
-        <div class="hero-title">RUNNING RIVALS</div>
-        <p style="font-size:1.15rem; margin-top:0.4rem;">Welcome back, <strong>{saved_full_name}</strong> — ready for today's miles?</p>
-    </div>
-    """, unsafe_allow_html=True)
+    st.markdown('<div class="big-main-title">RUNNING RIVALS</div>', unsafe_allow_html=True)
 
     # Top Row: 3 Main Interactive Widgets (Streak, Log a Run, Find a Rival)
     w1, w2, w3 = st.columns(3)
@@ -765,7 +711,6 @@ elif page == "⚔️ Find a Rival":
                 st.success(f"AI matched you with **{ai_picked_name}** ({best_row['Pace (min/mi)']:.2f} min/mi)!")
                 st.rerun()
 
-        # Head-to-Head Comparison Card if a rival is active
         active_rival_name = saved_rival if saved_rival in rivals_df["Rival Name"].values else rivals_df.iloc[0]["Rival Name"]
         r_info = rivals_df[rivals_df["Rival Name"] == active_rival_name].iloc[0]
 
