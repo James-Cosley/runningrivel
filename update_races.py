@@ -1018,9 +1018,9 @@ elif page == "🎯 Daily Challenges & Streak":
 # ==============================================================================
 # PAGE 6: 300-GEM RUNNING RIVALS SHIRT REWARD
 # ==============================================================================
-elif page == "👕 300-Gem Shirt Reward":
-    st.title("👕 Official Running Rivals Shirt Reward (300 Gems)")
-    progress_pct = min(1.0, user_gems / 300.0)
+elif page == "👕 1000-Gem Shirt Reward":
+    st.title("👕 Official Running Rivals Shirt Reward (1000 Gems)")
+    progress_pct = min(1.0, user_gems / 1000.0)
     st.progress(progress_pct)
     st.write(f"**Your Gem Progress:** {user_gems} / 300 Gems ({int(progress_pct * 100)}%)")
 
@@ -1033,24 +1033,24 @@ elif page == "👕 300-Gem Shirt Reward":
 
     if shirt_claimed:
         st.success(f"✅ You have already claimed your Running Rivals shirt! Order details: **{shirt_details}**")
-    elif user_gems >= 300:
-        st.success("🎉 You have reached 300 Gems! Claim your Running Rivals shirt below:")
+    elif user_gems >= 1000:
+        st.success("🎉 You have reached 1000 Gems! Claim your Running Rivals shirt below:")
         with st.form("claim_shirt_form"):
             shirt_size = st.selectbox("Select Shirt Size", ["Youth Large", "Adult Small", "Adult Medium", "Adult Large", "Adult XL"])
             shipping_info = st.text_input("Name & Delivery / Pickup Details")
-            if st.form_submit_button("👕 Redeem 300 Gems for Running Rivals Shirt"):
+            if st.form_submit_button("👕 Redeem 1000 Gems for Running Rivals Shirt"):
                 if not shipping_info.strip():
                     st.warning("Please enter your name and delivery/pickup details.")
                 else:
                     details = f"Size: {shirt_size} | {shipping_info.strip()}"
                     conn = sqlite3.connect(DB_FILE)
                     conn.execute(
-                        "UPDATE users SET gems = gems - 300, shirt_claimed = 1, shirt_details = ? WHERE username = ?",
+                        "UPDATE users SET gems = gems - 1000, shirt_claimed = 1, shirt_details = ? WHERE username = ?",
                         (details, user)
                     )
                     conn.commit()
                     conn.close()
                     st.rerun()
     else:
-        gems_needed = 300 - user_gems
+        gems_needed = 1000 - user_gems
         st.info(f"Keep going! You need **{gems_needed} more Gems** to unlock your Running Rivals shirt.")
