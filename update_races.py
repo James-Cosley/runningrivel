@@ -196,8 +196,6 @@ def init_db():
             gems INTEGER DEFAULT 0,
             streak_freezes INTEGER DEFAULT 0,
             frozen_dates TEXT DEFAULT '',
-            shirt_claimed INTEGER DEFAULT 0,
-            shirt_details TEXT DEFAULT '',
             selected_rival TEXT DEFAULT ''
         )
     """)
@@ -243,8 +241,6 @@ def init_db():
         ("gems", "INTEGER DEFAULT 0"),
         ("streak_freezes", "INTEGER DEFAULT 0"),
         ("frozen_dates", "TEXT DEFAULT ''"),
-        ("shirt_claimed", "INTEGER DEFAULT 0"),
-        ("shirt_details", "TEXT DEFAULT ''"),
         ("selected_rival", "TEXT DEFAULT ''")
     ]
     for col_name, col_def in migrations:
@@ -532,7 +528,7 @@ yesterday_str = (datetime.today() - timedelta(days=1)).strftime("%Y-%m-%d")
 
 conn = sqlite3.connect(DB_FILE)
 user_row = conn.execute(
-    "SELECT full_name, gems, streak_freezes, frozen_dates, shirt_claimed, shirt_details, selected_rival FROM users WHERE username = ?",
+    "SELECT full_name, gems, streak_freezes, frozen_dates, selected_rival FROM users WHERE username = ?",
     (user,)
 ).fetchone()
 runs_df = pd.read_sql_query("SELECT * FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC", conn, params=(user,))
@@ -546,9 +542,7 @@ saved_full_name = user_row[0] if (user_row and user_row[0]) else user
 user_gems = user_row[1] if (user_row and user_row[1] is not None) else 0
 streak_freezes = user_row[2] if (user_row and user_row[2] is not None) else 0
 frozen_dates_csv = user_row[3] if (user_row and user_row[3]) else ""
-shirt_claimed = bool(user_row[4]) if user_row else False
-shirt_details = user_row[5] if user_row else ""
-saved_rival = user_row[6] if (user_row and user_row[6]) else ""
+saved_rival = user_row[4] if (user_row and user_row[4]) else ""
 
 total_miles = runs_df["miles"].sum() if not runs_df.empty else 0.0
 total_minutes = runs_df["minutes"].sum() if not runs_df.empty else 0.0
@@ -563,8 +557,7 @@ PAGES = [
     "⚔️ Find a Rival",
     "📝 Log a Run & Training Weeks",
     "🏅 2026 Athletic.net Leaderboard",
-    "🎯 Daily Challenges & Streak",
-    "👕 300-Gem Shirt Reward"
+    "🎯 Daily Challenges & Streak"
 ]
 
 with st.sidebar:
@@ -581,7 +574,7 @@ with st.sidebar:
     st.markdown(f"""
     <div class="tier-box">
         <strong>🔥 Running Streak:</strong> {current_streak} Day(s)<br>
-        <strong>💎 Gems:</strong> {user_gems} / 300<br>
+        <strong>💎 Gems:</strong> {user_gems}<br>
         <strong>⚡ Avg Pace:</strong> {f"{avg_pace:.2f} min/mi" if avg_pace else "Log a run"}
     </div>
     """, unsafe_allow_html=True)
@@ -640,26 +633,14 @@ if page == "🏠 Front Page":
 
     st.divider()
 
-    # Second Row: Today's Challenge Widget + 300-Gem Shirt Progress Widget
-    b_col1, b_col2 = st.columns(2)
+    # Second Row: Today's Challenge Widget
     todays_ch = get_todays_challenge()
-
-    with b_col1:
-        st.markdown(f"""
-        <div class="card">
-            <h4>🎯 Today's Challenge (+5 💎 Gems)</h4>
-            <p><strong>{todays_ch['base_title']}</strong> — {todays_ch['base_desc']}</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-    with b_col2:
-        pct = min(100, int((user_gems / 300.0) * 100))
-        st.markdown(f"""
-        <div class="card">
-            <h4>👕 Running Rivals Shirt Progress ({user_gems} / 300 Gems)</h4>
-            <p>{pct}% unlocked — earn Gems from daily challenges to claim your shirt.</p>
-        </div>
-        """, unsafe_allow_html=True)
+    st.markdown(f"""
+    <div class="card">
+        <h4>🎯 Today's Challenge (+5 💎 Gems)</h4>
+        <p><strong>{todays_ch['base_title']}</strong> — {todays_ch['base_desc']}</p>
+    </div>
+    """, unsafe_allow_html=True)
 
 # ==============================================================================
 # PAGE 2: FIND A RIVAL (CHOOSE MANUALLY OR LET AI PICK CLOSE TIME RIVAL)
@@ -1014,43 +995,3 @@ elif page == "🎯 Daily Challenges & Streak":
                     st.rerun()
                 else:
                     st.error("You don't have any Streak Freezes. Buy one above for 15 Gems first!")
-
-# ==============================================================================
-# PAGE 6: 300-GEM RUNNING RIVALS SHIRT REWARD
-# ==============================================================================
-elif page == "👕 1000-Gem Shirt Reward":
-    st.title("👕 Official Running Rivals Shirt Reward (1000 Gems)")
-    progress_pct = min(1.0, user_gems / 1000.0)
-    st.progress(progress_pct)
-    st.write(f"**Your Gem Progress:** {user_gems} / 300 Gems ({int(progress_pct * 100)}%)")
-
-    st.markdown("""
-    <div class="rival-card">
-        <h3>Running Rivals Custom Shirt</h3>
-        <p>Collect <strong>300 Gems</strong> by completing daily challenges (+5 Gems) or winning Double or Nothing (+10 Gems) to unlock a custom <strong>Running Rivals</strong> shirt!</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    if shirt_claimed:
-        st.success(f"✅ You have already claimed your Running Rivals shirt! Order details: **{shirt_details}**")
-    elif user_gems >= 1000:
-        st.success("🎉 You have reached 1000 Gems! Claim your Running Rivals shirt below:")
-        with st.form("claim_shirt_form"):
-            shirt_size = st.selectbox("Select Shirt Size", ["Youth Large", "Adult Small", "Adult Medium", "Adult Large", "Adult XL"])
-            shipping_info = st.text_input("Name & Delivery / Pickup Details")
-            if st.form_submit_button("👕 Redeem 1000 Gems for Running Rivals Shirt"):
-                if not shipping_info.strip():
-                    st.warning("Please enter your name and delivery/pickup details.")
-                else:
-                    details = f"Size: {shirt_size} | {shipping_info.strip()}"
-                    conn = sqlite3.connect(DB_FILE)
-                    conn.execute(
-                        "UPDATE users SET gems = gems - 1000, shirt_claimed = 1, shirt_details = ? WHERE username = ?",
-                        (details, user)
-                    )
-                    conn.commit()
-                    conn.close()
-                    st.rerun()
-    else:
-        gems_needed = 1000 - user_gems
-        st.info(f"Keep going! You need **{gems_needed} more Gems** to unlock your Running Rivals shirt.")
