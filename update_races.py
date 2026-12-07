@@ -45,6 +45,33 @@ st.markdown("""
         font-weight: 700 !important;
     }
 
+    /* Hero Banner on Front Page */
+    .hero-box {
+        background: linear-gradient(135deg, #02050c 0%, #0b1e48 100%) !important;
+        border: 2px solid #3b82f6 !important;
+        border-radius: 14px;
+        padding: 2rem 1.5rem;
+        margin-bottom: 1.5rem;
+        text-align: center;
+    }
+    .hero-title {
+        font-size: 3.2rem !important;
+        font-weight: 900 !important;
+        letter-spacing: 4px;
+        margin: 0.5rem 0 0 0 !important;
+        color: #ffffff !important;
+    }
+
+    /* Front Page Widget Cards */
+    .widget-card {
+        background: linear-gradient(135deg, #030712 0%, #0a193d 100%) !important;
+        border: 1px solid #3b82f6 !important;
+        border-radius: 12px;
+        padding: 1.4rem;
+        margin-bottom: 0.8rem;
+        min-height: 155px;
+    }
+
     /* Sidebar */
     [data-testid="stSidebar"], [data-testid="stSidebar"] > div {
         background: linear-gradient(180deg, #000000 0%, #07122b 100%) !important;
@@ -98,30 +125,10 @@ st.markdown("""
         color: #ffffff !important;
     }
 
-    svg {
-        fill: #ffffff !important;
-        color: #ffffff !important;
-    }
-
     [data-testid="stNumberInput"] button {
         background-color: #0a193d !important;
         color: #ffffff !important;
         border-color: #2563eb !important;
-    }
-
-    /* Tabs */
-    button[data-baseweb="tab"] {
-        background-color: #050b1a !important;
-        border-radius: 6px 6px 0 0;
-    }
-    button[data-baseweb="tab"] p {
-        color: #ffffff !important;
-        font-size: 1.05rem !important;
-        font-weight: 600 !important;
-    }
-    button[data-baseweb="tab"][aria-selected="true"] {
-        background-color: #0d214f !important;
-        border-bottom: 2px solid #60a5fa !important;
     }
 
     /* Metrics */
@@ -182,6 +189,39 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# --- CUSTOM SVG: TWO RUNNERS FORMING THE LETTERS "RR" ---
+RR_RUNNERS_SVG = """
+<svg width="240" height="125" viewBox="0 0 240 125" xmlns="http://www.w3.org/2000/svg">
+  <!-- Speed lines behind runners -->
+  <line x1="10" y1="45" x2="38" y2="45" stroke="#3b82f6" stroke-width="3" stroke-linecap="round"/>
+  <line x1="4" y1="65" x2="32" y2="65" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"/>
+  <line x1="14" y1="85" x2="40" y2="85" stroke="#3b82f6" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- FIRST RUNNER forming the first 'R' -->
+  <!-- Head -->
+  <circle cx="72" cy="22" r="10" fill="#ffffff"/>
+  <!-- Spine (vertical stem of R) + Upper Loop (arm tucked forward) -->
+  <path d="M 65 36 L 56 105 M 65 38 C 96 34, 98 62, 62 66 L 94 105"
+        fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Forward lead knee & trailing stride -->
+  <path d="M 60 72 L 42 94 L 30 90"
+        fill="none" stroke="#60a5fa" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- SECOND RUNNER running right next to them forming the second 'R' -->
+  <!-- Head -->
+  <circle cx="152" cy="22" r="10" fill="#60a5fa"/>
+  <!-- Spine (vertical stem of R) + Upper Loop + Kick Leg (diagonal leg of R) -->
+  <path d="M 145 36 L 136 105 M 145 38 C 176 34, 178 62, 142 66 L 174 105"
+        fill="none" stroke="#60a5fa" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Forward lead knee & trailing stride -->
+  <path d="M 140 72 L 122 94 L 110 90"
+        fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Track lane line beneath both runners -->
+  <line x1="25" y1="114" x2="215" y2="114" stroke="#3b82f6" stroke-width="4" stroke-linecap="round"/>
+</svg>
+"""
+
 # --- DATABASE SETUP ---
 DB_FILE = "runningrivals.db"
 
@@ -197,7 +237,8 @@ def init_db():
             streak_freezes INTEGER DEFAULT 0,
             frozen_dates TEXT DEFAULT '',
             shirt_claimed INTEGER DEFAULT 0,
-            shirt_details TEXT DEFAULT ''
+            shirt_details TEXT DEFAULT '',
+            selected_rival TEXT DEFAULT ''
         )
     """)
     c.execute("""
@@ -236,7 +277,6 @@ def init_db():
         )
     """)
 
-    # Safely migrate older columns if needed
     u_cols = [row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()]
     migrations = [
         ("full_name", "TEXT"),
@@ -244,7 +284,8 @@ def init_db():
         ("streak_freezes", "INTEGER DEFAULT 0"),
         ("frozen_dates", "TEXT DEFAULT ''"),
         ("shirt_claimed", "INTEGER DEFAULT 0"),
-        ("shirt_details", "TEXT DEFAULT ''")
+        ("shirt_details", "TEXT DEFAULT ''"),
+        ("selected_rival", "TEXT DEFAULT ''")
     ]
     for col_name, col_def in migrations:
         if col_name not in u_cols:
@@ -273,11 +314,7 @@ def format_seconds(total_sec):
     secs = total_sec % 60
     return f"{mins}:{secs:02d}"
 
-# --- RUNNING STREAK CALCULATOR ---
 def calculate_running_streak(run_dates_list, frozen_dates_csv):
-    """
-    Counts consecutive days with either a logged run or an active Streak Freeze.
-    """
     active_dates = set(run_dates_list)
     if frozen_dates_csv:
         for d in frozen_dates_csv.split(","):
@@ -300,7 +337,7 @@ def calculate_running_streak(run_dates_list, frozen_dates_csv):
         cursor -= timedelta(days=1)
     return streak
 
-# --- DAILY CHALLENGES (BASE = 5 GEMS | DOUBLE OR NOTHING = 10 GEMS) ---
+# --- DAILY CHALLENGES ---
 DAILY_CHALLENGES = [
     {
         "base_title": "Run 4 x 400m Repeats",
@@ -373,10 +410,6 @@ def parse_time_to_minutes(time_str):
     return None
 
 def grab_2026_athletic_net_races(search_term):
-    """
-    Searches public Athletic.net indexed pages specifically for 2026 races matching the runner or meet,
-    saves any discovered 2026 results into the 2026 Athletic.net Race Leaderboard table, and returns count.
-    """
     query = f'site:athletic.net "2026" "{search_term}"'
     search_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -388,7 +421,6 @@ def grab_2026_athletic_net_races(search_term):
         clean_text = re.sub(r"<[^>]+>", " ", resp.text)
         clean_text = re.sub(r"\s+", " ", clean_text)
 
-        # Find snippets containing "2026" and a race time
         snippets = re.findall(r"(.{0,90}2026.{0,120}\b\d{1,2}:\d{2}(?:\.\d{1,2})?\b.{0,60})", clean_text)
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
@@ -428,14 +460,74 @@ def grab_2026_athletic_net_races(search_term):
 
     return added, athletic_link
 
-# --- SESSION STATE ---
+# --- BUILD RIVAL CANDIDATE POOL (FROM 2026 RACES & REGISTERED USERS) ---
+def get_rival_candidates(current_username, current_full_name):
+    conn = sqlite3.connect(DB_FILE)
+    users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
+    runs_all = pd.read_sql_query("SELECT username, miles, minutes FROM runs", conn)
+    races_2026 = pd.read_sql_query(
+        "SELECT athlete_name, meet_name, event_name, finish_time, minutes, miles FROM athletic_2026_races WHERE race_year = 2026",
+        conn
+    )
+    conn.close()
+
+    candidates = []
+
+    # 1. Other registered users on RunningRivals.net
+    for _, u_row in users_df.iterrows():
+        uname = u_row["username"]
+        if uname == current_username:
+            continue
+        dname = u_row["full_name"] if u_row["full_name"] else uname
+        u_runs = runs_all[runs_all["username"] == uname]
+        tot_mi = u_runs["miles"].sum() if not u_runs.empty else 0.0
+        tot_min = u_runs["minutes"].sum() if not u_runs.empty else 0.0
+        if tot_mi > 0:
+            pace = round(tot_min / tot_mi, 2)
+            est_5k = format_seconds(int(pace * 3.10686 * 60))
+            candidates.append({
+                "Rival Name": dname,
+                "Source": "RunningRivals Member",
+                "Event / Activity": f"{tot_mi:.1f} mi logged",
+                "Pace (min/mi)": pace,
+                "5K Est. Time": est_5k
+            })
+
+    # 2. Runners from 2026 Athletic.net Race Leaderboard
+    for _, r_row in races_2026.iterrows():
+        ath = r_row["athlete_name"]
+        if ath.lower() == current_full_name.lower() or ath.lower() == current_username.lower():
+            continue
+        pace = round(r_row["minutes"] / r_row["miles"], 2)
+        est_5k = format_seconds(int(pace * 3.10686 * 60))
+        candidates.append({
+            "Rival Name": f"{ath} ({r_row['event_name']})",
+            "Source": "2026 Athletic.net",
+            "Event / Activity": f"{r_row['meet_name']} — {r_row['finish_time']}",
+            "Pace (min/mi)": pace,
+            "5K Est. Time": est_5k
+        })
+
+    return pd.DataFrame(candidates)
+
+# --- SESSION STATE & PAGE NAVIGATION ---
 if "logged_in_user" not in st.session_state:
     st.session_state.logged_in_user = None
+if "active_page" not in st.session_state:
+    st.session_state.active_page = "🏠 Front Page"
+
+def go_to_page(page_name):
+    st.session_state.active_page = page_name
 
 # --- AUTHENTICATION VIEW ---
 if not st.session_state.logged_in_user:
-    st.title("🏃 RUNNINGRIVALS.NET")
-    st.caption("Sign in to track your 2026 Athletic.net races, weekly training mileage, daily challenges, streaks, and earn Gems toward a Running Rivals shirt.")
+    st.markdown(f"""
+    <div class="hero-box">
+        {RR_RUNNERS_SVG}
+        <div class="hero-title">RUNNING RIVALS</div>
+        <p>Track your streak, log runs, battle pace-matched rivals, and earn Gems toward a Running Rivals shirt.</p>
+    </div>
+    """, unsafe_allow_html=True)
     
     tab_login, tab_signup = st.tabs(["Sign In", "Create Account"])
     
@@ -451,6 +543,7 @@ if not st.session_state.logged_in_user:
                 conn.close()
                 if row and row[0] == hash_pw(p_in):
                     st.session_state.logged_in_user = u_in.strip()
+                    st.session_state.active_page = "🏠 Front Page"
                     st.rerun()
                 else:
                     st.error("Invalid username or password.")
@@ -474,6 +567,7 @@ if not st.session_state.logged_in_user:
                         conn.commit()
                         conn.close()
                         st.session_state.logged_in_user = new_u.strip()
+                        st.session_state.active_page = "🏠 Front Page"
                         st.rerun()
                     except sqlite3.IntegrityError:
                         st.error("Username already taken.")
@@ -486,7 +580,7 @@ yesterday_str = (datetime.today() - timedelta(days=1)).strftime("%Y-%m-%d")
 
 conn = sqlite3.connect(DB_FILE)
 user_row = conn.execute(
-    "SELECT full_name, gems, streak_freezes, frozen_dates, shirt_claimed, shirt_details FROM users WHERE username = ?",
+    "SELECT full_name, gems, streak_freezes, frozen_dates, shirt_claimed, shirt_details, selected_rival FROM users WHERE username = ?",
     (user,)
 ).fetchone()
 runs_df = pd.read_sql_query("SELECT * FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC", conn, params=(user,))
@@ -502,45 +596,290 @@ streak_freezes = user_row[2] if (user_row and user_row[2] is not None) else 0
 frozen_dates_csv = user_row[3] if (user_row and user_row[3]) else ""
 shirt_claimed = bool(user_row[4]) if user_row else False
 shirt_details = user_row[5] if user_row else ""
+saved_rival = user_row[6] if (user_row and user_row[6]) else ""
 
 total_miles = runs_df["miles"].sum() if not runs_df.empty else 0.0
 total_minutes = runs_df["minutes"].sum() if not runs_df.empty else 0.0
 weeks_trained = runs_df["week_id"].nunique() if not runs_df.empty else 0
+avg_pace = round(total_minutes / total_miles, 2) if total_miles > 0 else None
 run_dates_list = runs_df["run_date"].tolist() if not runs_df.empty else []
 current_streak = calculate_running_streak(run_dates_list, frozen_dates_csv)
 
-# --- SIDEBAR ---
+# --- SIDEBAR NAVIGATION ---
+PAGES = [
+    "🏠 Front Page",
+    "⚔️ Find a Rival",
+    "📝 Log a Run & Training Weeks",
+    "🏅 2026 Athletic.net Leaderboard",
+    "🎯 Daily Challenges & Streak",
+    "👕 300-Gem Shirt Reward"
+]
+
 with st.sidebar:
     st.header(f"Runner: {saved_full_name}")
+    nav_choice = st.radio(
+        "Navigate",
+        PAGES,
+        index=PAGES.index(st.session_state.active_page) if st.session_state.active_page in PAGES else 0
+    )
+    if nav_choice != st.session_state.active_page:
+        st.session_state.active_page = nav_choice
+        st.rerun()
+
     st.markdown(f"""
     <div class="tier-box">
         <strong>🔥 Running Streak:</strong> {current_streak} Day(s)<br>
-        <strong>💎 Gems Balance:</strong> {user_gems} / 300 Gems<br>
-        <strong>🧊 Streak Freezes Owned:</strong> {streak_freezes}
+        <strong>💎 Gems:</strong> {user_gems} / 300<br>
+        <strong>⚡ Avg Pace:</strong> {f"{avg_pace:.2f} min/mi" if avg_pace else "Log a run"}
     </div>
     """, unsafe_allow_html=True)
-
-    st.metric("Weeks Trained", f"{weeks_trained} wk(s)")
-    st.metric("Total Minutes Run", f"{total_minutes:.1f} min")
-    st.metric("Total Miles Run", f"{total_miles:.1f} mi")
 
     if st.button("Sign Out"):
         st.session_state.logged_in_user = None
         st.rerun()
 
-# --- MAIN APP TABS ---
-st.title("🏃 RUNNINGRIVALS.NET")
-tab1, tab2, tab3, tab4 = st.tabs([
-    "🏅 2026 Athletic.net Leaderboard",
-    "📅 Training Weeks Leaderboard",
-    "🎯 Daily Challenges & Streak",
-    "👕 300-Gem Shirt Reward"
-])
+page = st.session_state.active_page
 
-# === TAB 1: 2026 ATHLETIC.NET RACES LEADERBOARD ===
-with tab1:
-    st.subheader("🏅 2026 Athletic.net Races Leaderboard")
-    st.caption("Grab 2026 race results from Athletic.net or log a 2026 race to rank on the board.")
+# ==============================================================================
+# PAGE 1: FRONT PAGE (BIG "RUNNING RIVALS" + RR TWO-RUNNERS LOGO + WIDGETS)
+# ==============================================================================
+if page == "🏠 Front Page":
+    st.markdown(f"""
+    <div class="hero-box">
+        {RR_RUNNERS_SVG}
+        <div class="hero-title">RUNNING RIVALS</div>
+        <p style="font-size:1.15rem; margin-top:0.4rem;">Welcome back, <strong>{saved_full_name}</strong> — ready for today's miles?</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # Top Row: 3 Main Interactive Widgets (Streak, Log a Run, Find a Rival)
+    w1, w2, w3 = st.columns(3)
+
+    with w1:
+        st.markdown(f"""
+        <div class="widget-card">
+            <h3>🔥 Running Streak</h3>
+            <p style="font-size:2.2rem; font-weight:800; margin:0.2rem 0;">{current_streak} Day(s)</p>
+            <p>💎 {user_gems} Gems • 🧊 {streak_freezes} Freeze(s)</p>
+        </div>
+        """, unsafe_allow_html=True)
+        if st.button("🎯 View Daily Challenge & Streak", use_container_width=True):
+            go_to_page("🎯 Daily Challenges & Streak")
+            st.rerun()
+
+    with w2:
+        st.markdown(f"""
+        <div class="widget-card">
+            <h3>📝 Training Log</h3>
+            <p style="font-size:2.2rem; font-weight:800; margin:0.2rem 0;">{total_miles:.1f} mi</p>
+            <p>{weeks_trained} Week(s) Trained • {total_minutes:.0f} Mins</p>
+        </div>
+        """, unsafe_allow_html=True)
+        if st.button("➕ Log a Run", use_container_width=True):
+            go_to_page("📝 Log a Run & Training Weeks")
+            st.rerun()
+
+    with w3:
+        rival_display = saved_rival if saved_rival else "No Rival Selected Yet"
+        st.markdown(f"""
+        <div class="widget-card">
+            <h3>⚔️ Current Rival</h3>
+            <p style="font-size:1.35rem; font-weight:800; margin:0.4rem 0;">{rival_display}</p>
+            <p>Your Pace: {f"{avg_pace:.2f} min/mi" if avg_pace else "Log a run first"}</p>
+        </div>
+        """, unsafe_allow_html=True)
+        if st.button("⚔️ Find a Rival", use_container_width=True):
+            go_to_page("⚔️ Find a Rival")
+            st.rerun()
+
+    st.divider()
+
+    # Second Row: Today's Challenge Widget + 300-Gem Shirt Progress Widget
+    b_col1, b_col2 = st.columns(2)
+    todays_ch = get_todays_challenge()
+
+    with b_col1:
+        st.markdown(f"""
+        <div class="card">
+            <h4>🎯 Today's Challenge (+5 💎 Gems)</h4>
+            <p><strong>{todays_ch['base_title']}</strong> — {todays_ch['base_desc']}</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with b_col2:
+        pct = min(100, int((user_gems / 300.0) * 100))
+        st.markdown(f"""
+        <div class="card">
+            <h4>👕 Running Rivals Shirt Progress ({user_gems} / 300 Gems)</h4>
+            <p>{pct}% unlocked — earn Gems from daily challenges to claim your shirt.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+# ==============================================================================
+# PAGE 2: FIND A RIVAL (CHOOSE MANUALLY OR LET AI PICK CLOSE TIME RIVAL)
+# ==============================================================================
+elif page == "⚔️ Find a Rival":
+    st.title("⚔️ Find a Rival")
+    st.caption("Choose a rival manually from the roster or let AI pick a rival whose pace/time is closest to yours.")
+
+    rivals_df = get_rival_candidates(user, saved_full_name)
+
+    if rivals_df.empty:
+        st.info("No other runners or 2026 Athletic.net results are loaded yet. Go to **2026 Athletic.net Leaderboard** to grab 2026 race times, or have teammates create accounts!")
+    else:
+        col_manual, col_ai = st.columns(2)
+
+        with col_manual:
+            st.markdown("""
+            <div class="card">
+                <h4>👤 Choose Your Rival Manually</h4>
+                <p>Select any runner from the list below to lock them in as your rival.</p>
+            </div>
+            """, unsafe_allow_html=True)
+            chosen_rival = st.selectbox("Select a Rival:", rivals_df["Rival Name"].tolist())
+            if st.button("Lock In Selected Rival", use_container_width=True):
+                conn = sqlite3.connect(DB_FILE)
+                conn.execute("UPDATE users SET selected_rival = ? WHERE username = ?", (chosen_rival, user))
+                conn.commit()
+                conn.close()
+                st.success(f"Locked in **{chosen_rival}** as your rival!")
+                st.rerun()
+
+        with col_ai:
+            st.markdown("""
+            <div class="card">
+                <h4>🤖 AI Rival Matchmaker</h4>
+                <p>AI compares your pace against every runner and picks the closest time match.</p>
+            </div>
+            """, unsafe_allow_html=True)
+            if st.button("🤖 AI Pick a Rival Close to My Time", use_container_width=True):
+                target_pace = avg_pace if avg_pace is not None else rivals_df["Pace (min/mi)"].median()
+                rivals_df["pace_gap"] = (rivals_df["Pace (min/mi)"] - target_pace).abs()
+                best_row = rivals_df.sort_values(by="pace_gap", ascending=True).iloc[0]
+                ai_picked_name = best_row["Rival Name"]
+
+                conn = sqlite3.connect(DB_FILE)
+                conn.execute("UPDATE users SET selected_rival = ? WHERE username = ?", (ai_picked_name, user))
+                conn.commit()
+                conn.close()
+                st.success(f"AI matched you with **{ai_picked_name}** ({best_row['Pace (min/mi)']:.2f} min/mi)!")
+                st.rerun()
+
+        # Head-to-Head Comparison Card if a rival is active
+        active_rival_name = saved_rival if saved_rival in rivals_df["Rival Name"].values else rivals_df.iloc[0]["Rival Name"]
+        r_info = rivals_df[rivals_df["Rival Name"] == active_rival_name].iloc[0]
+
+        st.divider()
+        st.markdown(f"""
+        <div class="rival-card">
+            <h3>⚔️ Active Matchup: {saved_full_name} vs. {r_info['Rival Name']}</h3>
+            <p><strong>Source:</strong> {r_info['Source']} • <strong>Benchmark:</strong> {r_info['Event / Activity']}</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        m1, m2, m3 = st.columns(3)
+        r_pace = r_info["Pace (min/mi)"]
+        if avg_pace is not None:
+            diff = round(avg_pace - r_pace, 2)
+            u_5k = int(avg_pace * 3.10686 * 60)
+            r_5k = int(r_pace * 3.10686 * 60)
+            sec_diff = u_5k - r_5k
+
+            m1.metric(
+                "Pace Comparison (min/mi)",
+                f"{avg_pace:.2f} vs {r_pace:.2f}",
+                delta=f"{abs(diff):.2f} min/mi {'faster' if diff <= 0 else 'slower'}",
+                delta_color="normal" if diff <= 0 else "inverse"
+            )
+            m2.metric(
+                "5K Equivalent Time",
+                f"{format_seconds(u_5k)} vs {r_info['5K Est. Time']}",
+                delta=f"{abs(sec_diff)}s {'ahead' if sec_diff <= 0 else 'behind'}",
+                delta_color="normal" if sec_diff <= 0 else "inverse"
+            )
+        else:
+            m1.metric("Pace Comparison (min/mi)", f"-- vs {r_pace:.2f}", delta="Log a run to compare")
+            m2.metric("5K Equivalent Time", f"-- vs {r_info['5K Est. Time']}", delta="Log a run to compare")
+
+        m3.metric("Rival Source", r_info["Source"])
+
+        st.subheader("All Available Rivals")
+        st.dataframe(rivals_df[["Rival Name", "Source", "Event / Activity", "Pace (min/mi)", "5K Est. Time"]], use_container_width=True, hide_index=True)
+
+# ==============================================================================
+# PAGE 3: LOG A RUN & TRAINING WEEKS LEADERBOARD
+# ==============================================================================
+elif page == "📝 Log a Run & Training Weeks":
+    st.title("📝 Log a Run & Training Weeks Leaderboard")
+    with st.form("log_training_run", clear_on_submit=True):
+        c1, c2, c3, c4, c5 = st.columns(5)
+        r_date = c1.date_input("Date", value=datetime.today())
+        r_type = c2.selectbox("Run Type", ["Training Run", "4x400m Repeats", "Long Run", "Tempo Run", "Easy Run", "Race"])
+        r_miles = c3.number_input("Miles Run", min_value=0.1, max_value=100.0, value=4.0, step=0.1)
+        r_mins = c4.number_input("Minutes Run", min_value=0.5, max_value=1000.0, value=30.0, step=0.5)
+        r_title = c5.text_input("Notes / Workout Title", placeholder="e.g., Morning Run")
+
+        if st.form_submit_button("Save Run & Extend Streak"):
+            wk = get_week_id_from_date(r_date)
+            conn = sqlite3.connect(DB_FILE)
+            conn.execute(
+                """INSERT INTO runs (username, run_date, miles, minutes, run_type, race_name, source, week_id)
+                   VALUES (?, ?, ?, ?, ?, ?, 'Training Log', ?)""",
+                (user, str(r_date), r_miles, r_mins, r_type, r_title.strip() or r_type, wk)
+            )
+            conn.commit()
+            conn.close()
+            st.success(f"Logged {r_miles} miles ({r_mins} mins) for week {wk}!")
+            st.rerun()
+
+    st.divider()
+    st.subheader("🏆 Training Weeks Leaderboard (Total Weeks, Minutes & Miles)")
+    conn = sqlite3.connect(DB_FILE)
+    all_users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
+    all_runs_df = pd.read_sql_query("SELECT username, run_date, miles, minutes, run_type, race_name, week_id FROM runs", conn)
+    conn.close()
+
+    lb_rows = []
+    for _, u_r in all_users_df.iterrows():
+        uname = u_r["username"]
+        dname = u_r["full_name"] if u_r["full_name"] else uname
+        u_runs = all_runs_df[all_runs_df["username"] == uname]
+        wks = u_runs["week_id"].nunique() if not u_runs.empty else 0
+        mins = round(u_runs["minutes"].sum(), 1) if not u_runs.empty else 0.0
+        mls = round(u_runs["miles"].sum(), 2) if not u_runs.empty else 0.0
+        lb_rows.append({
+            "Runner": f"{dname} (You)" if uname == user else dname,
+            "Weeks Trained": wks,
+            "Total Minutes Run": mins,
+            "Total Miles Run": mls
+        })
+
+    train_lb = pd.DataFrame(lb_rows).sort_values(
+        by=["Weeks Trained", "Total Miles Run", "Total Minutes Run"],
+        ascending=[False, False, False]
+    ).reset_index(drop=True)
+    train_lb.index += 1
+    train_lb.index.name = "Rank"
+    st.dataframe(train_lb, use_container_width=True)
+
+    st.subheader("Your Weekly Training Breakdown & Prior Runs")
+    if runs_df.empty:
+        st.info("No runs logged yet. Log your first run above to start your training weeks and running streak!")
+    else:
+        weekly_summary = runs_df.groupby("week_id", as_index=False).agg(
+            Runs=("id", "count"),
+            Minutes=("minutes", "sum"),
+            Miles=("miles", "sum")
+        ).sort_values("week_id", ascending=False)
+        weekly_summary.columns = ["Training Week", "Runs Logged", "Total Minutes", "Total Miles"]
+        st.dataframe(weekly_summary, use_container_width=True, hide_index=True)
+
+# ==============================================================================
+# PAGE 4: 2026 ATHLETIC.NET RACES LEADERBOARD
+# ==============================================================================
+elif page == "🏅 2026 Athletic.net Leaderboard":
+    st.title("🏅 2026 Athletic.net Races Leaderboard")
+    st.caption("Grab 2026 race results from Athletic.net or add a 2026 race to rank on the board and unlock rivals.")
 
     with st.form("grab_2026_form"):
         c_s1, c_s2 = st.columns([3, 1])
@@ -592,7 +931,7 @@ with tab1:
     conn.close()
 
     if races_2026_df.empty:
-        st.info("No 2026 races grabbed yet. Use the search bar above to pull 2026 Athletic.net races or add your 2026 race result.")
+        st.info("No 2026 races grabbed yet. Use the search bar above to pull 2026 Athletic.net races or add a 2026 race result.")
     else:
         races_2026_df["Pace (min/mi)"] = (races_2026_df["minutes"] / races_2026_df["miles"]).round(2)
         races_2026_df = races_2026_df.sort_values(by=["Pace (min/mi)", "minutes"], ascending=[True, True]).reset_index(drop=True)
@@ -602,80 +941,15 @@ with tab1:
         display_2026.columns = ["Runner", "2026 Meet", "Event", "Official Time", "Pace (min/mi)"]
         st.dataframe(display_2026, use_container_width=True)
 
-# === TAB 2: TRAINING WEEKS LEADERBOARD (MINUTES & MILES) + RUN LOGGER ===
-with tab2:
-    st.subheader("📝 Log a Training Run or Workout")
-    with st.form("log_training_run", clear_on_submit=True):
-        c1, c2, c3, c4, c5 = st.columns(5)
-        r_date = c1.date_input("Date", value=datetime.today())
-        r_type = c2.selectbox("Run Type", ["Training Run", "4x400m Repeats", "Long Run", "Tempo Run", "Easy Run", "Race"])
-        r_miles = c3.number_input("Miles Run", min_value=0.1, max_value=100.0, value=4.0, step=0.1)
-        r_mins = c4.number_input("Minutes Run", min_value=0.5, max_value=1000.0, value=30.0, step=0.5)
-        r_title = c5.text_input("Notes / Workout Title", placeholder="e.g., Morning Run")
-
-        if st.form_submit_button("Save Run & Extend Streak"):
-            wk = get_week_id_from_date(r_date)
-            conn = sqlite3.connect(DB_FILE)
-            conn.execute(
-                """INSERT INTO runs (username, run_date, miles, minutes, run_type, race_name, source, week_id)
-                   VALUES (?, ?, ?, ?, ?, ?, 'Training Log', ?)""",
-                (user, str(r_date), r_miles, r_mins, r_type, r_title.strip() or r_type, wk)
-            )
-            conn.commit()
-            conn.close()
-            st.success(f"Logged {r_miles} miles ({r_mins} mins) for week {wk}!")
-            st.rerun()
-
-    st.divider()
-    st.subheader("🏆 Training Weeks Leaderboard (Total Weeks, Minutes & Miles)")
-    st.caption("Ranks every runner by total weeks trained, cumulative minutes run, and cumulative miles run.")
-
-    conn = sqlite3.connect(DB_FILE)
-    all_users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
-    all_runs_df = pd.read_sql_query("SELECT username, run_date, miles, minutes, run_type, race_name, week_id FROM runs", conn)
-    conn.close()
-
-    lb_rows = []
-    for _, u_r in all_users_df.iterrows():
-        uname = u_r["username"]
-        dname = u_r["full_name"] if u_r["full_name"] else uname
-        u_runs = all_runs_df[all_runs_df["username"] == uname]
-        wks = u_runs["week_id"].nunique() if not u_runs.empty else 0
-        mins = round(u_runs["minutes"].sum(), 1) if not u_runs.empty else 0.0
-        mls = round(u_runs["miles"].sum(), 2) if not u_runs.empty else 0.0
-        lb_rows.append({
-            "Runner": f"{dname} (You)" if uname == user else dname,
-            "Weeks Trained": wks,
-            "Total Minutes Run": mins,
-            "Total Miles Run": mls
-        })
-
-    train_lb = pd.DataFrame(lb_rows).sort_values(
-        by=["Weeks Trained", "Total Miles Run", "Total Minutes Run"],
-        ascending=[False, False, False]
-    ).reset_index(drop=True)
-    train_lb.index += 1
-    train_lb.index.name = "Rank"
-    st.dataframe(train_lb, use_container_width=True)
-
-    st.subheader("Your Weekly Training Breakdown & Prior Runs")
-    if runs_df.empty:
-        st.info("No runs logged yet. Log your first run above to start your training weeks and running streak!")
-    else:
-        weekly_summary = runs_df.groupby("week_id", as_index=False).agg(
-            Runs=("id", "count"),
-            Minutes=("minutes", "sum"),
-            Miles=("miles", "sum")
-        ).sort_values("week_id", ascending=False)
-        weekly_summary.columns = ["Training Week", "Runs Logged", "Total Minutes", "Total Miles"]
-        st.dataframe(weekly_summary, use_container_width=True, hide_index=True)
-
-# === TAB 3: DAILY CHALLENGES, DOUBLE OR NOTHING, & RUNNING STREAK PROTECTION ===
-with tab3:
+# ==============================================================================
+# PAGE 5: DAILY CHALLENGES, DOUBLE OR NOTHING, & RUNNING STREAK PROTECTION
+# ==============================================================================
+elif page == "🎯 Daily Challenges & Streak":
+    st.title("🎯 Daily Challenges & Running Streak")
     col_ch, col_st = st.columns([3, 2])
 
     with col_ch:
-        st.subheader("🎯 Today's Daily Challenge")
+        st.subheader("Today's Daily Challenge")
         challenge = get_todays_challenge()
 
         if today_challenge_row is None:
@@ -777,7 +1051,6 @@ with tab3:
             else:
                 st.error("You need 15 Gems to buy a Streak Freeze. Complete daily challenges to earn Gems!")
 
-        # Check if yesterday was missed and offer to protect streak
         frozen_set = set(d.strip() for d in frozen_dates_csv.split(",") if d.strip())
         if yesterday_str not in run_dates_list and yesterday_str not in frozen_set:
             st.warning(f"Missed yesterday ({yesterday_str})? Use a Streak Freeze to bridge the gap:")
@@ -797,9 +1070,11 @@ with tab3:
                 else:
                     st.error("You don't have any Streak Freezes. Buy one above for 15 Gems first!")
 
-# === TAB 4: 300-GEM RUNNING RIVALS SHIRT REWARD ===
-with tab4:
-    st.subheader("👕 Official Running Rivals Shirt Reward (300 Gems)")
+# ==============================================================================
+# PAGE 6: 300-GEM RUNNING RIVALS SHIRT REWARD
+# ==============================================================================
+elif page == "👕 300-Gem Shirt Reward":
+    st.title("👕 Official Running Rivals Shirt Reward (300 Gems)")
     progress_pct = min(1.0, user_gems / 300.0)
     st.progress(progress_pct)
     st.write(f"**Your Gem Progress:** {user_gems} / 300 Gems ({int(progress_pct * 100)}%)")
